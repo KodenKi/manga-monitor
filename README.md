@@ -237,6 +237,12 @@ confiável, e para na primeira que der resultado:
    página, clica sozinho em abas/botões com nomes tipo "Capítulos",
    "Capítulos (120)", "Chapters", "Episódios".
 4. **Rolar a página**, pra listas que só carregam quando você desce.
+   Em **listas virtualizadas** (as que só desenham no HTML as linhas que
+   aparecem na tela, comuns em sites feitos em React), o app vai ao **topo e
+   ao fim** da lista e fica com o maior capítulo visto nos dois extremos e na
+   posição inicial. Assim o resultado não depende de onde a lista estava
+   rolada nem de ela vir do mais novo pro mais antigo ou o contrário. O
+   "Último diagnóstico" mostra o que cada ponto da varredura enxergou.
 5. **Endereço dos links**: `/capitulo-45`, `/chapter/45`, ou vários links
    numerados dentro da própria página do mangá (`.../one-piece/1191`,
    `.../one-piece/1190`...). Só conta link que pertence ao mangá, pra não

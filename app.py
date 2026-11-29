@@ -77,7 +77,7 @@ app.secret_key = _load_secret_key()
 # atualização); BUILD_ID é calculado sozinho a partir dos arquivos do app e
 # muda sempre que qualquer arquivo mudar, mesmo que a data não tenha sido
 # alterada.
-APP_VERSION = "2026.11.26.2"
+APP_VERSION = "2026.11.27"
 
 
 def _compute_build_id():
@@ -828,7 +828,66 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
     return False
 
 
-def _build_browser_diagnostic(html, json_responses, tab_clicked):
+# Listas "virtualizadas" (react-window e parecidas) só desenham no HTML as
+# linhas que aparecem na tela; as outras não existem até você rolar. Por isso
+# o número lido depende de onde a lista está rolada. Este trecho (rodando
+# dentro da página) acha a caixa que rola, leva ela pra uma posição (0 = topo,
+# 1 = fim) e devolve null se a página não tiver esse tipo de lista.
+_SWEEP_JS = """
+(frac) => {
+  const virt = document.querySelector(
+    '[data-react-window-index], [data-virtuoso-scroller], [data-index][style*="translate"]'
+  );
+  if (!virt) return null;
+  let el = virt.parentElement;
+  while (el && el !== document.body) {
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 50) break;
+    el = el.parentElement;
+  }
+  const inner = el && el !== document.body;
+  const scroller = inner ? el : (document.scrollingElement || document.documentElement);
+  const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+  if (inner) { scroller.scrollTop = max * frac; }
+  else { window.scrollTo(0, max * frac); }
+  return { max: max, inner: !!inner };
+}
+"""
+
+
+def _chapter_number_from_html(html, pattern):
+    soup = BeautifulSoup(html, "html.parser")
+    text = auto_detect_chapter_text(soup, pattern or DEFAULT_CHAPTER_REGEX)
+    return extract_chapter_number(text, pattern or DEFAULT_CHAPTER_REGEX) if text else None
+
+
+def _numbers_from_snapshots(snapshots, pattern):
+    """snapshots = [(rótulo, html)]. Devolve [(rótulo, número)] só dos que
+    tiveram uma lista de capítulos de verdade (sequência), um por foto."""
+    out = []
+    for label, html in snapshots:
+        n = _chapter_number_from_html(html, pattern)
+        if n is not None:
+            out.append((label, n))
+    return out
+
+
+def _sweep_virtual_list(page):
+    """Se a página tem lista virtualizada, vai ao topo e ao fim dela e
+    devolve uma foto do HTML em cada ponto [(rótulo, html)]. Assim o capítulo
+    mais novo aparece qualquer que seja a ordem da lista (mais novo em cima ou
+    em baixo). Devolve None se não houver lista virtualizada."""
+    snapshots = []
+    for label, frac in (("topo", 0), ("fim", 1)):
+        info = page.evaluate(_SWEEP_JS, frac)
+        if info is None:
+            return None
+        page.wait_for_timeout(700)
+        snapshots.append((label, page.content()))
+    return snapshots
+
+
+def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=None):
     """Resumo curto do que o navegador viu, pra entender por que a lista de
     capítulos não apareceu sem precisar abrir o Inspecionar na mão."""
     soup = BeautifulSoup(html, "html.parser")
@@ -865,6 +924,8 @@ def _build_browser_diagnostic(html, json_responses, tab_clicked):
         f"Links com número: {links}",
         "Requisições JSON vistas: " + (" || ".join(json_lines) if json_lines else "nenhuma"),
     ]
+    if extra_lines:
+        parts.extend(extra_lines)
     return "\n".join(parts)
 
 
@@ -987,6 +1048,27 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             html = page.content()
             json_sources = _json_sources()
 
+            # Lista virtualizada: só as linhas na tela existem no HTML, então
+            # olha o topo e o fim da lista pra pegar o capítulo mais novo em
+            # qualquer ordem. Só sem seletor manual e com o regex padrão.
+            sweep_max = None
+            sweep_lines = []
+            if not selector and _is_default_pattern(pattern) and not _looks_like_challenge_page(html):
+                try:
+                    snaps = _sweep_virtual_list(page)
+                    if snaps is None:
+                        sweep_lines.append("Lista virtualizada: não detectada")
+                    else:
+                        found = _numbers_from_snapshots([("inicial", html)] + snaps, pattern)
+                        desc = ", ".join(f"{lab}: {n:g}" for lab, n in found) or "nenhuma sequência de capítulos"
+                        sweep_lines.append(f"Lista virtualizada: sim. Varredura -> {desc}")
+                        if found:
+                            sweep_max = max(n for _, n in found)
+                            sweep_lines.append(f"Usado o maior da varredura: {sweep_max:g}")
+                except Exception as e:
+                    sweep_lines.append(f"(varredura da lista falhou: {e})")
+            _debug_local.sweep_lines = sweep_lines
+
             # Se mesmo assim a lista não apareceu, junta um diagnóstico do que
             # o navegador viu (só nesse caso, pra não gastar tempo à toa).
             _debug_local.info = None
@@ -999,12 +1081,12 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                     if data is not None:
                         json_responses.append((resp.url, resp.status, snippet))
                 try:
-                    _debug_local.info = _build_browser_diagnostic(html, json_responses, tab_result)
+                    _debug_local.info = _build_browser_diagnostic(html, json_responses, tab_result, sweep_lines)
                 except Exception as e:
                     _debug_local.info = f"(não consegui montar o diagnóstico: {e})"
         finally:
             browser.close()
-    return html, json_sources
+    return html, json_sources, sweep_max
 
 
 def fetch_text_js(url, selector, pattern=None):
@@ -1032,9 +1114,19 @@ def fetch_text_js(url, selector, pattern=None):
             from playwright.sync_api import sync_playwright
             result = _render_with_browser(sync_playwright, url, selector, pattern)
 
-    html, json_sources = result
+    html, json_sources, sweep_max = result
     soup = BeautifulSoup(html, "html.parser")
-    return _extract_from_soup(soup, selector, pattern, json_sources, url)
+    text = _extract_from_soup(soup, selector, pattern, json_sources, url)
+    lines = getattr(_debug_local, "sweep_lines", None) or []
+    if sweep_max is not None:
+        # a varredura já inclui a posição inicial e os dois extremos da lista
+        base = getattr(_debug_local, "candidates_info", None)
+        _debug_local.candidates_info = "\n".join(([base] if base else []) + lines)
+        return f"Capítulo {sweep_max:g}"
+    if lines:
+        base = getattr(_debug_local, "candidates_info", None)
+        _debug_local.candidates_info = "\n".join(([base] if base else []) + lines)
+    return text
 
 
 # Frases típicas de telas de "verificação de segurança" (Cloudflare e afins)
@@ -1080,6 +1172,7 @@ def fetch_text_auto(manga):
     sozinho o link de capítulo certo. Retorna (texto, usou_js)."""
     _debug_local.info = None
     _debug_local.candidates_info = None
+    _debug_local.sweep_lines = None
     url = manga["url"]
     selector = manga["selector"]
     pattern = manga["chapter_regex"] or DEFAULT_CHAPTER_REGEX
