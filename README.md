@@ -248,12 +248,24 @@ confiável, e para na primeira que der resultado:
    `.../one-piece/1190`...). Só conta link que pertence ao mangá, pra não
    confundir com a barra lateral de "últimas atualizações" de outros
    mangás, e paginação (`/page/2`) é ignorada.
+   Se nenhum rótulo conhecido funcionar, o app tenta as abas da página
+   (`role=tab`) uma a uma até a lista aparecer.
 6. **Dados JSON**: lista de capítulos embutida na página (`__NEXT_DATA__`
    e parecidos) ou carregada em segundo plano pelo site (XHR/fetch),
    que o navegador do app observa durante a carga.
 
+Nos dados JSON também vale a regra da sequência: uma lista com números
+espalhados (ex: o capítulo mais recente de cada título recomendado) não é
+uma lista de capítulos e é ignorada.
+
 As estratégias 5 e 6 só valem com o regex padrão: se você definiu um regex
 próprio numa fonte, o app respeita e não adivinha nada além disso.
+
+**Diagnóstico completo quando a lista não aparece no HTML:** mesmo que o
+app consiga um número por outro caminho (ex: JSON), se a lista de capítulos
+não estava no HTML da página, o "Último diagnóstico" traz também a visão do
+navegador: abas e botões, títulos, textos com "cap/chap/epis", links com
+número e as requisições internas (JSON) que a página fez.
 
 **Diagnóstico automático:** a cada checagem o app guarda como chegou no
 número (quais números viu e de onde vieram) e, se nenhuma estratégia achar o

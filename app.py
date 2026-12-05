@@ -77,7 +77,7 @@ app.secret_key = _load_secret_key()
 # atualização); BUILD_ID é calculado sozinho a partir dos arquivos do app e
 # muda sempre que qualquer arquivo mudar, mesmo que a data não tenha sido
 # alterada.
-APP_VERSION = "2026.11.27"
+APP_VERSION = "2026.12.04"
 
 
 def _compute_build_id():
@@ -672,7 +672,13 @@ def _chapter_list_candidate(items, parent_key):
             )
             if hints < 0.6 * len(dicts):
                 continue
-        return max(nums), len(nums), strong or parent_hint
+        # listas de capítulos de verdade têm números "colados" (222, 221...).
+        # Números espalhados (23, 139, 120...) são de outra coisa, por exemplo
+        # o capítulo mais recente de cada título recomendado.
+        cluster = _main_cluster(nums)
+        if len(cluster) < 3:
+            continue
+        return max(cluster), len(cluster), strong or parent_hint
     return None
 
 
@@ -774,10 +780,19 @@ def fetch_text_simple(url, selector, pattern=None):
 # Textos comuns de abas/botões que escondem a lista de capítulos, tipo
 # "Capítulos", "Capítulos (120)", "Lista de capítulos", "Chapters", "Episódios".
 _CHAPTER_TAB_REGEX = re.compile(
-    r"^\s*(?:\d+\s*)?(lista de )?(cap[ií]tulos?|caps?\.?|chapters?|epis[oó]dios?)"
-    r"(\s*[\(\[]?\s*\d+\s*[\)\]]?)?\s*$",
+    r"^[\W_]*(?:\d+[\W_]*)?(?:ver |todos os |lista de )?"
+    r"(cap[ií]tulos?|caps?|chapters?|epis[oó]dios?)(?:[\W_]*\d+)?[\W_]*$",
     re.IGNORECASE,
 )
+
+
+def _chapters_dom_visible(html, selector, pattern):
+    """A lista aparece no próprio HTML (seletor manual ou links/rótulos de
+    capítulo em sequência)? Não conta dados JSON."""
+    soup = BeautifulSoup(html, "html.parser")
+    if selector and soup.select_one(selector) is not None:
+        return True
+    return auto_detect_chapter_text(soup, pattern or DEFAULT_CHAPTER_REGEX) is not None
 
 
 def _chapters_already_visible(html, selector, pattern, page_url=None, json_sources=None):
@@ -825,6 +840,27 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
                     return True
                 page.wait_for_timeout(500)
                 waited += 500
+
+    # Nenhum rótulo conhecido funcionou: tenta as abas da página (role=tab)
+    # uma a uma, já que o nome da aba dos capítulos pode ser outro.
+    try:
+        tabs = page.get_by_role("tab")
+        total_tabs = tabs.count()
+    except Exception:
+        total_tabs = 0
+    for i in range(min(total_tabs, 6)):
+        if time.monotonic() > deadline:
+            return False
+        try:
+            tabs.nth(i).click(timeout=2000)
+        except Exception:
+            continue
+        waited = 0
+        while waited <= 1500:
+            if is_visible():
+                return True
+            page.wait_for_timeout(500)
+            waited += 500
     return False
 
 
@@ -912,6 +948,24 @@ def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=Non
         if len(links) >= 10:
             break
 
+    headings = []
+    for h in soup.select("h1, h2, h3, h4"):
+        t = short(h.get_text(" ", strip=True), 50)
+        if t and t not in headings:
+            headings.append(t)
+        if len(headings) >= 12:
+            break
+
+    cap_texts = []
+    for node in soup.find_all(string=re.compile(r"cap|chap|epis", re.IGNORECASE)):
+        if node.parent is not None and node.parent.name in ("script", "style", "title", "noscript"):
+            continue
+        t = short(str(node), 50)
+        if t and t not in cap_texts:
+            cap_texts.append(t)
+        if len(cap_texts) >= 12:
+            break
+
     json_lines = [f"{status} {u} -> {body}" for u, status, body in json_responses[:8]]
 
     if tab_clicked is None:
@@ -922,6 +976,8 @@ def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=Non
         f"Clique em aba tentado: {click_txt}",
         f"Abas/botões vistos: {buttons}",
         f"Links com número: {links}",
+        f"Títulos na página: {headings}",
+        f"Textos com 'cap'/'chap'/'epis': {cap_texts}",
         "Requisições JSON vistas: " + (" || ".join(json_lines) if json_lines else "nenhuma"),
     ]
     if extra_lines:
@@ -1072,9 +1128,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             # Se mesmo assim a lista não apareceu, junta um diagnóstico do que
             # o navegador viu (só nesse caso, pra não gastar tempo à toa).
             _debug_local.info = None
-            if not _looks_like_challenge_page(html) and not _chapters_already_visible(
-                html, selector, pattern, url, json_sources
-            ):
+            if not _looks_like_challenge_page(html) and not _chapters_dom_visible(html, selector, pattern):
                 json_responses = []
                 for resp in seen_responses:
                     data, snippet = json_cache.get(id(resp), (None, None))
@@ -1300,9 +1354,13 @@ def check_manga(manga_id):
     # entender se o problema é bloqueio anti-bot, seletor errado, etc.
     if chapter_num is not None:
         how = getattr(_debug_local, "candidates_info", None)
+        browser_view = getattr(_debug_local, "info", None)
+        ok_msg = f"Capítulo detectado: {chapter_num:g}." + (f"\n{how}" if how else "")
+        if browser_view:
+            ok_msg += "\n--- Visão do navegador (a lista de capítulos não apareceu no HTML da página) ---\n" + browser_view
         conn.execute(
             "UPDATE mangas SET last_error = ? WHERE id = ?",
-            (f"Capítulo detectado: {chapter_num:g}." + (f"\n{how}" if how else ""), manga_id),
+            (ok_msg[:4000], manga_id),
         )
 
     if chapter_num is None:
