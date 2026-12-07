@@ -396,6 +396,15 @@ inicial tem um botão **"Enviar teste"** / **"Testar"**, que manda uma
 mensagem de exemplo pro Discord na hora — não precisa esperar um capítulo
 de verdade sair pra confirmar que a URL está certa.
 
+## Avisos só com número confirmado
+
+Por padrão o app só manda aviso no Discord quando consegue **confirmar o
+número do capítulo**. Se a página mudar mas nenhum número for encontrado
+(banner, contador de visitas, tela de verificação anti-bot...), ele não
+avisa e escreve o motivo em "Último diagnóstico" da fonte. Quem preferir o
+comportamento antigo (aviso "sem número confirmado") pode ligar a opção em
+Configurações, mas isso costuma gerar alertas falsos.
+
 ## Trava contra números absurdos
 
 Se uma fonte de repente indica um capítulo mais de 40 acima do último

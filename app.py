@@ -77,7 +77,7 @@ app.secret_key = _load_secret_key()
 # atualização); BUILD_ID é calculado sozinho a partir dos arquivos do app e
 # muda sempre que qualquer arquivo mudar, mesmo que a data não tenha sido
 # alterada.
-APP_VERSION = "2026.12.04"
+APP_VERSION = "2026.12.06"
 
 
 def _compute_build_id():
@@ -1048,8 +1048,30 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                         out.append(json_cache[key][0])
                 return out
 
+            json_state = {"count": -1, "found": False}
+
+            def _json_has_chapters():
+                # o JSON só muda quando chega resposta nova: não reanalisa à toa
+                srcs = _json_sources()
+                if len(srcs) != json_state["count"]:
+                    json_state["count"] = len(srcs)
+                    json_state["found"] = _chapter_from_json(srcs) is not None
+                return json_state["found"]
+
             def _visible_now():
-                return _chapters_already_visible(page.content(), selector, pattern, url, _json_sources())
+                soup_now = BeautifulSoup(page.content(), "html.parser")
+                if selector and soup_now.select_one(selector) is not None:
+                    return True
+                if auto_detect_chapter_text(soup_now, pattern or DEFAULT_CHAPTER_REGEX) is not None:
+                    return True
+                if _is_default_pattern(pattern):
+                    if _chapter_from_hrefs(soup_now, url):
+                        return True
+                    if _json_has_chapters():
+                        return True
+                    if _chapter_from_json(_json_from_scripts(soup_now)):
+                        return True
+                return False
 
             try:
                 page.goto(url, wait_until="networkidle", timeout=30000)
@@ -1402,7 +1424,11 @@ def check_manga(manga_id):
     if chapter_num is not None:
         if group_last_chapter is None or chapter_num > group_last_chapter:
             notify = True
-    elif page_changed:
+    elif page_changed and get_setting(user_id, "notify_unconfirmed", "0") == "1":
+        # Só avisa sem número confirmado se o usuário ligou essa opção em
+        # Configurações. Por padrão fica desligado: mudança na página sem
+        # número de capítulo costuma ser banner, contador, tela de verificação
+        # anti-bot etc., e gerava aviso falso.
         cooldown_hours = float(get_setting(user_id, "group_cooldown_hours", "2") or 2)
         last_notified_at = group["last_notified_at"]
         recently_notified = False
@@ -1718,11 +1744,16 @@ def settings():
     if request.method == "POST":
         set_setting(user_id, "discord_webhook", request.form.get("discord_webhook", "").strip())
         set_setting(user_id, "group_cooldown_hours", request.form.get("group_cooldown_hours", "2").strip() or "2")
+        set_setting(user_id, "notify_unconfirmed", "1" if request.form.get("notify_unconfirmed") == "on" else "0")
         flash("Configurações salvas.")
         return redirect(url_for("settings"))
     webhook = get_setting(user_id, "discord_webhook")
     cooldown = get_setting(user_id, "group_cooldown_hours", "2")
-    return render_template("settings.html", webhook=webhook, cooldown=cooldown, using_postgres=USE_POSTGRES)
+    notify_unconfirmed = get_setting(user_id, "notify_unconfirmed", "0") == "1"
+    return render_template(
+        "settings.html", webhook=webhook, cooldown=cooldown,
+        notify_unconfirmed=notify_unconfirmed, using_postgres=USE_POSTGRES,
+    )
 
 
 @app.route("/settings/test_webhook", methods=["POST"])
