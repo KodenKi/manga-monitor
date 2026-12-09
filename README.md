@@ -430,6 +430,28 @@ novo detectado: quando foi, de qual mangá/grupo, qual o número do capítulo
 não guarda o conteúdo do capítulo em si. Mostra os últimos 200 eventos, e
 ocupa muito pouco espaço (é só texto, sem imagens).
 
+## Minha Lista (em qual capítulo você está)
+
+Na aba **"Minha Lista"** (menu do topo, ao lado de "Início") fica, pra
+cada mangá cadastrado: em qual capítulo você está, o status (Lendo,
+Concluído, Pausado, Dropado ou Quero ler), uma nota de 1 a 10 e quantos
+capítulos faltam até o último capítulo notificado — com uma barrinha de
+progresso. Dá pra filtrar a lista por status.
+
+- O progresso é salvo **por mangá (grupo)**, não por fonte: tanto faz por
+  qual site você lê, o capítulo atual é o mesmo.
+- **+1 capítulo** avança um capítulo de uma vez, sem digitar o número.
+- **Marcar em dia** coloca seu capítulo atual igual ao último capítulo
+  notificado (útil quando você lê tudo que saiu de uma vez).
+- Na tela inicial, cada grupo que já tem progresso salvo mostra "📖 você:
+  cap. X" e quantos faltam, também com o botão "+1 cap.".
+- Se você apagar todas as fontes de um mangá, ele some da Minha Lista,
+  mas o progresso fica guardado no banco e volta se você cadastrar o
+  grupo de novo com o mesmo nome.
+- Atualizar o app não apaga o progresso: na primeira inicialização depois
+  da atualização, o banco existente ganha as colunas novas sozinho
+  (funciona em SQLite e em Postgres).
+
 ## Aviso de fonte com problema
 
 Se uma fonte falhar 5 checagens seguidas (site fora do ar, mudou de

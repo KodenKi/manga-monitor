@@ -12,6 +12,7 @@
     <nav>
       {% if session.get('user_id') %}
         <a href="{{ url_for('index') }}">Início</a>
+        <a href="{{ url_for('my_list') }}">Minha Lista</a>
         <a href="{{ url_for('history') }}">Histórico</a>
         <a href="{{ url_for('settings') }}">Configurações</a>
         <span class="user-tag">{{ session.get('username') }}</span>

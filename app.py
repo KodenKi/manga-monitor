@@ -77,7 +77,7 @@ app.secret_key = _load_secret_key()
 # atualização); BUILD_ID é calculado sozinho a partir dos arquivos do app e
 # muda sempre que qualquer arquivo mudar, mesmo que a data não tenha sido
 # alterada.
-APP_VERSION = "2026.12.06"
+APP_VERSION = "2026.12.09"
 
 
 def _compute_build_id():
@@ -125,6 +125,18 @@ HEADERS = {
 
 DEFAULT_CHAPTER_REGEX = r"\b(?:cap[íi]tulo|chapter|cap\.?|epis[oó]dio|ep\.?)\s*[:\-]?\s*(\d+(?:\.\d+)?)"
 
+# Status da "Minha Lista" (estilo MyAnimeList). A chave é o que fica salvo
+# no banco; o valor é o rótulo mostrado na tela.
+READING_STATUSES = {
+    "lendo": "Lendo",
+    "concluido": "Concluído",
+    "pausado": "Pausado",
+    "dropado": "Dropado",
+    "planejando": "Quero ler",
+}
+# Ordem usada pra listar a Minha Lista: o que está em andamento primeiro.
+STATUS_ORDER = {"lendo": 0, "pausado": 1, "planejando": 2, "concluido": 3, "dropado": 4}
+
 
 # ---------------------------------------------------------------------------
 # Camada de banco de dados (funciona com SQLite ou Postgres)
@@ -161,6 +173,41 @@ class DB:
 
 def get_db():
     return DB()
+
+
+def _ensure_group_progress_columns(conn):
+    """Migração da "Minha Lista": bancos já existentes não ganham as colunas
+    novas só com CREATE TABLE IF NOT EXISTS, então adiciona o que falta.
+    Não apaga nada e pode rodar toda vez que o app inicia."""
+    wanted = {
+        "current_chapter": "REAL",
+        "reading_status": "TEXT NOT NULL DEFAULT 'lendo'",
+        "score": "INTEGER",
+        "progress_updated_at": "TEXT",
+    }
+    try:
+        if USE_POSTGRES:
+            rows = conn.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'groups'"
+            ).fetchall()
+            existing = {r["column_name"] for r in rows}
+        else:
+            rows = conn.execute("PRAGMA table_info(groups)").fetchall()
+            existing = {r[1] for r in rows}
+    except Exception as e:
+        print(f"[minha-lista] não consegui listar colunas de groups: {e}")
+        return
+    for col, coltype in wanted.items():
+        if col in existing:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE groups ADD COLUMN {col} {coltype}")
+        except Exception as e:
+            print(f"[minha-lista] não consegui adicionar coluna {col}: {e}")
+            try:
+                conn.conn.rollback()
+            except Exception:
+                pass
 
 
 def init_db():
@@ -208,6 +255,10 @@ def init_db():
             PRIMARY KEY (user_id, group_name)
         )
     """)
+    # Progresso de leitura por mangá (Minha Lista). O CREATE acima não
+    # inclui essas colunas, então a migração abaixo as cria tanto em
+    # bancos novos quanto em bancos que já existem.
+    _ensure_group_progress_columns(conn)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS settings (
             user_id INTEGER NOT NULL,
@@ -1735,6 +1786,217 @@ def history():
     ).fetchall()
     conn.close()
     return render_template("history.html", entries=entries)
+
+
+def _owned_group(conn, user_id, group_name):
+    """Devolve a linha do grupo só se o usuário tiver ao menos uma fonte
+    nele — mesmo critério usado pra editar webhook/capítulo do grupo."""
+    if not group_name:
+        return None
+    owns = conn.execute(
+        "SELECT 1 FROM mangas WHERE user_id = ? AND group_name = ?", (user_id, group_name)
+    ).fetchone()
+    if not owns:
+        return None
+    return conn.execute(
+        "SELECT * FROM groups WHERE user_id = ? AND group_name = ?", (user_id, group_name)
+    ).fetchone()
+
+
+def _parse_chapter(raw):
+    """Número de capítulo vindo do formulário: vazio vira None (sem
+    progresso salvo), o resto precisa ser um número entre 0 e 100000."""
+    raw = (raw or "").strip().replace(",", ".")
+    if not raw:
+        return None, None
+    try:
+        value = float(raw)
+        if value < 0 or value >= 100000:
+            raise ValueError
+        return value, None
+    except ValueError:
+        return None, "Informe um número de capítulo válido (ex: 222)."
+
+
+@app.route("/minha-lista")
+@login_required
+def my_list():
+    """Minha Lista, estilo MyAnimeList: em qual capítulo você está em cada
+    mangá, status (lendo, concluído...) e nota, comparando com o último
+    capítulo notificado pra mostrar quantos faltam."""
+    user_id = session["user_id"]
+    status_filter = request.args.get("status", "").strip()
+    if status_filter not in READING_STATUSES:
+        status_filter = ""
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT g.*, COUNT(m.id) AS source_count FROM groups g "
+        "JOIN mangas m ON m.user_id = g.user_id AND m.group_name = g.group_name "
+        "WHERE g.user_id = ? GROUP BY g.user_id, g.group_name, g.last_notified_chapter, "
+        "g.last_notified_at, g.webhook_url, g.current_chapter, g.reading_status, "
+        "g.score, g.progress_updated_at ORDER BY g.group_name",
+        (user_id,),
+    ).fetchall()
+    conn.close()
+
+    items = []
+    for g in rows:
+        status = g["reading_status"] or "lendo"
+        if status not in READING_STATUSES:
+            status = "lendo"
+        current = g["current_chapter"]
+        last = g["last_notified_chapter"]
+        behind = None
+        pct = None
+        if current is not None and last is not None:
+            behind = last - current
+            pct = max(0, min(100, (current / last * 100) if last > 0 else 0))
+        items.append({
+            "group_name": g["group_name"],
+            "current_chapter": current,
+            "reading_status": status,
+            "score": g["score"],
+            "last_notified_chapter": last,
+            "last_notified_at": g["last_notified_at"],
+            "source_count": g["source_count"],
+            "progress_updated_at": g["progress_updated_at"],
+            "behind": behind,
+            "pct": pct,
+        })
+
+    if status_filter:
+        items = [i for i in items if i["reading_status"] == status_filter]
+    items.sort(key=lambda i: (
+        STATUS_ORDER.get(i["reading_status"], 99),
+        -(i["behind"] if i["behind"] is not None else -1),
+        i["group_name"].lower(),
+    ))
+
+    # Totais sempre sobre a lista inteira, não só sobre o filtro ativo.
+    # `rows` já traz um registro por grupo (GROUP BY), então basta contar
+    # a partir dele — sem segunda consulta.
+    stats = {"total": len(rows), "lendo": 0, "concluido": 0, "atrasados": 0, "em_dia": 0, "behind_total": 0}
+    for g in rows:
+        status = g["reading_status"] or "lendo"
+        if status not in READING_STATUSES:
+            status = "lendo"
+        if status == "lendo":
+            stats["lendo"] += 1
+        if status == "concluido":
+            stats["concluido"] += 1
+        if g["current_chapter"] is not None and g["last_notified_chapter"] is not None:
+            behind = g["last_notified_chapter"] - g["current_chapter"]
+            if behind > 0:
+                stats["atrasados"] += 1
+                stats["behind_total"] += behind
+            elif behind == 0:
+                stats["em_dia"] += 1
+
+    return render_template(
+        "minha-lista.html", items=items, stats=stats,
+        statuses=READING_STATUSES, status_filter=status_filter,
+    )
+
+
+@app.route("/minha-lista/atualizar", methods=["POST"])
+@login_required
+def update_progress():
+    user_id = session["user_id"]
+    group_name = request.form.get("group_name", "").strip()
+    status_filter = request.form.get("filter", "").strip()
+    if status_filter not in READING_STATUSES:
+        status_filter = ""
+    current, error = _parse_chapter(request.form.get("current_chapter", ""))
+    if error:
+        flash(error)
+        return redirect(url_for("my_list", status=status_filter) if status_filter else url_for("my_list"))
+    status = request.form.get("reading_status", "lendo").strip()
+    if status not in READING_STATUSES:
+        status = "lendo"
+    score_raw = request.form.get("score", "").strip()
+    score = None
+    if score_raw:
+        try:
+            score = int(score_raw)
+            if score < 1 or score > 10:
+                raise ValueError
+        except ValueError:
+            flash("A nota vai de 1 a 10 (ou deixe em branco).")
+            return redirect(url_for("my_list", status=status_filter) if status_filter else url_for("my_list"))
+    conn = get_db()
+    group = _owned_group(conn, user_id, group_name)
+    if not group:
+        conn.close()
+        flash("Mangá não encontrado.")
+        return redirect(url_for("my_list"))
+    get_group(conn, user_id, group_name)
+    conn.execute(
+        "UPDATE groups SET current_chapter = ?, reading_status = ?, score = ?, "
+        "progress_updated_at = ? WHERE user_id = ? AND group_name = ?",
+        (current, status, score, datetime.now().isoformat(timespec="seconds"), user_id, group_name),
+    )
+    conn.commit()
+    conn.close()
+    flash(f"Progresso de '{group_name}' salvo.")
+    return redirect(url_for("my_list", status=status_filter) if status_filter else url_for("my_list"))
+
+
+@app.route("/minha-lista/em-dia", methods=["POST"])
+@login_required
+def mark_up_to_date():
+    """Marca o mangá como lido até o último capítulo notificado."""
+    user_id = session["user_id"]
+    group_name = request.form.get("group_name", "").strip()
+    status_filter = request.form.get("filter", "").strip()
+    if status_filter not in READING_STATUSES:
+        status_filter = ""
+    conn = get_db()
+    group = _owned_group(conn, user_id, group_name)
+    if not group:
+        conn.close()
+        flash("Mangá não encontrado.")
+        return redirect(url_for("my_list"))
+    last = group["last_notified_chapter"]
+    if last is None:
+        conn.close()
+        flash(f"'{group_name}' ainda não tem capítulo notificado pra marcar em dia.")
+        return redirect(url_for("my_list", status=status_filter) if status_filter else url_for("my_list"))
+    conn.execute(
+        "UPDATE groups SET current_chapter = ?, progress_updated_at = ? "
+        "WHERE user_id = ? AND group_name = ?",
+        (last, datetime.now().isoformat(timespec="seconds"), user_id, group_name),
+    )
+    conn.commit()
+    conn.close()
+    flash(f"'{group_name}' marcado como lido até o cap. {last:g}.")
+    return redirect(url_for("my_list", status=status_filter) if status_filter else url_for("my_list"))
+
+
+@app.route("/minha-lista/avancar", methods=["POST"])
+@login_required
+def advance_progress():
+    """Botão +1 capítulo (usado no Início e na Minha Lista)."""
+    user_id = session["user_id"]
+    group_name = request.form.get("group_name", "").strip()
+    return_to = request.form.get("return_to", "my_list").strip()
+    if return_to not in ("index", "my_list"):
+        return_to = "my_list"
+    conn = get_db()
+    group = _owned_group(conn, user_id, group_name)
+    if not group:
+        conn.close()
+        flash("Mangá não encontrado.")
+        return redirect(url_for(return_to))
+    current = group["current_chapter"] or 0
+    new_value = current + 1
+    conn.execute(
+        "UPDATE groups SET current_chapter = ?, progress_updated_at = ? "
+        "WHERE user_id = ? AND group_name = ?",
+        (new_value, datetime.now().isoformat(timespec="seconds"), user_id, group_name),
+    )
+    conn.commit()
+    conn.close()
+    return redirect(url_for(return_to))
 
 
 @app.route("/settings", methods=["GET", "POST"])

@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+{% block content %}
+
+<section class="card dashboard">
+  <div class="stat">
+    <span class="stat-value">{{ stats.total }}</span>
+    <span class="stat-label">mangás na lista</span>
+  </div>
+  <div class="stat">
+    <span class="stat-value">{{ stats.lendo }}</span>
+    <span class="stat-label">lendo</span>
+  </div>
+  <div class="stat">
+    <span class="stat-value">{{ stats.concluido }}</span>
+    <span class="stat-label">concluídos</span>
+  </div>
+  <div class="stat {{ 'stat-warning' if stats.atrasados > 0 }}">
+    <span class="stat-value">{{ "%g"|format(stats.behind_total) }}</span>
+    <span class="stat-label">capítulo(s) atrasado(s) no total</span>
+  </div>
+  <div class="stat">
+    <span class="stat-value">{{ stats.em_dia }}</span>
+    <span class="stat-label">em dia</span>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Minha Lista</h2>
+  <p class="hint">
+    Anote em qual capítulo você está em cada mangá, como no MyAnimeList.
+    O app compara com o último capítulo notificado e mostra quantos faltam
+    pra você ficar em dia. O progresso fica salvo por mangá (grupo), não
+    por fonte — tanto faz por qual site você lê.
+  </p>
+
+  <div class="list-filters">
+    <a href="{{ url_for('my_list') }}" class="filter-chip {{ 'active' if not status_filter }}">Todos ({{ stats.total }})</a>
+    {% for key, label in statuses.items() %}
+      <a href="{{ url_for('my_list', status=key) }}" class="filter-chip {{ 'active' if status_filter == key }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+
+  {% if not items %}
+    <p class="hint">
+      {% if status_filter %}
+        Nenhum mangá com status "{{ statuses[status_filter] }}".
+      {% else %}
+        Nenhum mangá cadastrado ainda. Adicione um mangá na tela Início que ele aparece aqui.
+      {% endif %}
+    </p>
+  {% else %}
+    {% for item in items %}
+    <article class="progress-card">
+      <div class="progress-head">
+        <span class="progress-name">{{ item.group_name }}</span>
+        <span class="badge status-{{ item.reading_status }}">{{ statuses[item.reading_status] }}</span>
+        {% if item.score is not none %}
+          <span class="badge">★ {{ item.score }}/10</span>
+        {% endif %}
+        <span class="group-meta">{{ item.source_count }} fonte(s)</span>
+      </div>
+
+      <p class="progress-meta">
+        {% if item.current_chapter is not none %}
+          Você está no <strong>cap. {{ "%g"|format(item.current_chapter) }}</strong>
+        {% else %}
+          Você ainda não marcou em qual capítulo está
+        {% endif %}
+        {% if item.last_notified_chapter is not none %}
+          · último lançado/notificado: <strong>cap. {{ "%g"|format(item.last_notified_chapter) }}</strong>
+        {% endif %}
+        {% if item.behind is not none and item.behind > 0 %}
+          · <span class="behind">faltam {{ "%g"|format(item.behind) }} capítulo(s)</span>
+        {% elif item.behind is not none and item.behind == 0 %}
+          · <span class="up-to-date">em dia ✓</span>
+        {% elif item.behind is not none and item.behind < 0 %}
+          · você está {{ "%g"|format(-item.behind) }} capítulo(s) à frente do último notificado
+        {% endif %}
+      </p>
+
+      {% if item.pct is not none %}
+      <div class="progress-bar" title="{{ item.pct|round(0)|int }}% do último capítulo notificado">
+        <div class="progress-fill {{ 'done' if item.behind == 0 }}" style="width: {{ item.pct|round(1) }}%"></div>
+      </div>
+      {% endif %}
+
+      <form method="post" action="{{ url_for('update_progress') }}" class="progress-form">
+        <input type="hidden" name="group_name" value="{{ item.group_name }}">
+        <input type="hidden" name="filter" value="{{ status_filter }}">
+        <label>Capítulo atual
+          <input type="number" step="any" min="0" name="current_chapter"
+                 value="{{ '%g'|format(item.current_chapter) if item.current_chapter is not none else '' }}"
+                 placeholder="Ex: 240">
+        </label>
+        <label>Status
+          <select name="reading_status">
+            {% for key, label in statuses.items() %}
+              <option value="{{ key }}" {{ 'selected' if item.reading_status == key }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Nota
+          <select name="score">
+            <option value="">Sem nota</option>
+            {% for n in range(1, 11) %}
+              <option value="{{ n }}" {{ 'selected' if item.score == n }}>{{ n }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit">Salvar</button>
+      </form>
+
+      <div class="progress-actions">
+        <form method="post" action="{{ url_for('advance_progress') }}" class="inline-form">
+          <input type="hidden" name="group_name" value="{{ item.group_name }}">
+          <input type="hidden" name="return_to" value="my_list">
+          <button type="submit" class="btn-secondary">+1 capítulo</button>
+        </form>
+        {% if item.last_notified_chapter is not none and item.current_chapter != item.last_notified_chapter %}
+        <form method="post" action="{{ url_for('mark_up_to_date') }}" class="inline-form">
+          <input type="hidden" name="group_name" value="{{ item.group_name }}">
+          <input type="hidden" name="filter" value="{{ status_filter }}">
+          <button type="submit" class="btn-secondary">Marcar em dia (cap. {{ "%g"|format(item.last_notified_chapter) }})</button>
+        </form>
+        {% endif %}
+        {% if item.progress_updated_at %}
+          <span class="group-meta">atualizado em {{ item.progress_updated_at }}</span>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  {% endif %}
+</section>
+
+{% endblock %}

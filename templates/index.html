@@ -122,6 +122,23 @@
       {% endif %}
     </div>
 
+    {% if g and g.current_chapter is not none %}
+    <div class="group-progress">
+      <span>📖 você: cap. {{ "%g"|format(g.current_chapter) }}</span>
+      {% if g.last_notified_chapter is not none and g.last_notified_chapter > g.current_chapter %}
+        <span class="behind">faltam {{ "%g"|format(g.last_notified_chapter - g.current_chapter) }}</span>
+      {% elif g.last_notified_chapter is not none and g.last_notified_chapter == g.current_chapter %}
+        <span class="up-to-date">em dia ✓</span>
+      {% endif %}
+      <form method="post" action="{{ url_for('advance_progress') }}" class="inline-form">
+        <input type="hidden" name="group_name" value="{{ group_name }}">
+        <input type="hidden" name="return_to" value="index">
+        <button type="submit" class="btn-link" title="Marcar mais um capítulo como lido">+1 cap.</button>
+      </form>
+      <a href="{{ url_for('my_list') }}" class="btn-link">Minha Lista</a>
+    </div>
+    {% endif %}
+
     <details class="collapsible quick-add">
       <summary>+ Adicionar fonte a este grupo</summary>
       <form method="post" action="{{ url_for('add_manga') }}" class="inline-add-form">

@@ -294,6 +294,102 @@ td a { color: var(--accent); text-decoration: none; }
   user-select: all;
 }
 
+/* Minha Lista */
+.list-filters {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.8rem 0 1rem;
+}
+.filter-chip {
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  padding: 0.25rem 0.8rem;
+  font-size: 0.8rem;
+  text-decoration: none;
+}
+.filter-chip:hover { color: var(--text); border-color: var(--accent); }
+.filter-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #10111a;
+  font-weight: 600;
+}
+.progress-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+  margin-bottom: 1rem;
+  background: var(--bg);
+}
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.progress-name { font-weight: 700; font-size: 1.05rem; }
+.progress-meta { color: var(--muted); font-size: 0.85rem; margin: 0.4rem 0; }
+.progress-meta strong { color: var(--text); }
+.behind { color: #ffb454; font-weight: 600; }
+.up-to-date { color: #7ddb9a; font-weight: 600; }
+.progress-bar {
+  height: 8px;
+  background: var(--border);
+  border-radius: 99px;
+  overflow: hidden;
+  margin: 0.6rem 0 0.9rem;
+}
+.progress-fill { height: 100%; background: var(--accent); }
+.progress-fill.done { background: #5ec97a; }
+.progress-form {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  align-items: end;
+}
+.progress-form label {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.8rem;
+  color: var(--muted);
+  gap: 0.3rem;
+}
+.progress-form input, .progress-form select {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  color: var(--text);
+  font-size: 0.9rem;
+}
+.progress-form input[type="number"] { width: 110px; }
+.progress-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 0.7rem;
+}
+.progress-actions .inline-form { margin-left: 0; }
+.group-progress {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin-bottom: 0.6rem;
+}
+.group-progress .inline-form { margin-left: 0; }
+.badge-ok { color: #7ddb9a; border-color: #2f5c3a; }
+.badge-progress { color: #b9c4ff; border-color: #3a447a; }
+.status-concluido { color: #7ddb9a; border-color: #2f5c3a; }
+.status-dropado { color: #ff6b6b; border-color: #5c2f2f; }
+.status-pausado { color: #ffb454; border-color: #5c4520; }
+
 .app-version {
   text-align: center;
   font-size: 0.68rem;
