@@ -182,7 +182,6 @@ def _ensure_group_progress_columns(conn):
     wanted = {
         "current_chapter": "REAL",
         "reading_status": "TEXT NOT NULL DEFAULT 'lendo'",
-        "score": "INTEGER",
         "progress_updated_at": "TEXT",
     }
     try:
@@ -663,6 +662,67 @@ def _belongs_to_page(path, page_url):
     return len(slug) >= 4 and slug in low
 
 
+def _slug_from_url(page_url):
+    """Último pedaço do caminho da página, ex: 'o-filho-mais-novo-do-
+    mestre-espadachim' em /manhwa/o-filho-mais-novo-do-mestre-espadachim."""
+    base = urlparse(page_url or "").path.rstrip("/")
+    if not base:
+        return None
+    slug = base.split("/")[-1].lower()
+    return slug if len(slug) >= 4 else None
+
+
+_SLUG_JSON_KEYS = {"slug", "mangaslug", "manga_slug", "workslug", "titleslug"}
+
+
+def _slug_from_dict(d):
+    for k, v in d.items():
+        if _norm_json_key(k) in _SLUG_JSON_KEYS and isinstance(v, str) and v.strip():
+            slug = v.strip().lower().strip("/").split("/")[-1]
+            return slug if len(slug) >= 4 else None
+    return None
+
+
+# Aba/botão "Capítulos 224" e estatística "224 CAPÍTULOS". É o total de
+# capítulos da obra segundo o próprio site — pra um mangá em andamento,
+# é o número do capítulo mais recente.
+_TAB_COUNT_RE = re.compile(
+    r"^\s*(?:cap[ií]tulos?|chapters?|epis[oó]dios?)\s*[:\-]?\s*(\d+(?:[.,]\d+)?)\s*$",
+    re.IGNORECASE,
+)
+_STAT_COUNT_RE = re.compile(
+    r"^\s*(\d+(?:[.,]\d+)?)\s*(?:cap[ií]tulos?|chapters?|epis[oó]dios?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _chapter_count_from_tabs(soup):
+    """Número da aba 'Capítulos N' ou da estatística 'N CAPÍTULOS'.
+    É a pista mais confiável quando a lista em si é virtualizada (só uma
+    fatia dela existe no HTML) ou só carrega depois do clique — nesses
+    casos ler a lista pode devolver qualquer capítulo do meio (ex: 197,
+    120, 30) dependendo da rolagem."""
+    for el in soup.select("button, [role=tab], [role=button], a"):
+        text = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+        if not text or len(text) > 40:
+            continue
+        m = _TAB_COUNT_RE.match(text)
+        if m:
+            n = _to_number(m.group(1))
+            if n is not None:
+                return n, "aba 'Capítulos'"
+    for node in soup.find_all(string=_STAT_COUNT_RE):
+        if node.parent is not None and node.parent.name in ("script", "style", "title", "noscript"):
+            continue
+        text = re.sub(r"\s+", " ", str(node)).strip()
+        m = _STAT_COUNT_RE.match(text)
+        if m:
+            n = _to_number(m.group(1))
+            if n is not None:
+                return n, "estatística da obra"
+    return None
+
+
 def _chapter_from_hrefs(soup, page_url):
     keyword_nums = []
     groups = {}
@@ -697,12 +757,22 @@ def _norm_json_key(k):
     return re.sub(r"[^a-z_]", "", str(k).lower())
 
 
-def _chapter_list_candidate(items, parent_key):
+def _chapter_list_candidate(items, parent_key, page_slug=None):
     """Se 'items' parece uma lista de capítulos (vários objetos com um campo
     de número de capítulo), devolve (maior_número, quantos, é_forte)."""
     dicts = [i for i in items if isinstance(i, dict)]
     if len(dicts) < 3:
         return None
+    if page_slug:
+        # Uma lista global (ex: /api/mangas?limit=50) traz os capítulos
+        # recentes de VÁRIAS obras diferentes. Se os itens carregam um slug
+        # e nenhum é o da página atual, essa lista não é deste mangá.
+        with_slug = [d for d in dicts if _slug_from_dict(d)]
+        if with_slug and not any(_slug_from_dict(d) == page_slug for d in with_slug):
+            return None
+        dicts = [d for d in dicts if _slug_from_dict(d) in (None, page_slug)]
+        if len(dicts) < 3:
+            return None
     parent_hint = any(w in _norm_json_key(parent_key) for w in ("chap", "cap", "episod"))
     for key_set, strong in ((_JSON_STRONG_KEYS, True), (_JSON_WEAK_KEYS, False)):
         nums = []
@@ -733,30 +803,37 @@ def _chapter_list_candidate(items, parent_key):
     return None
 
 
-def _walk_json(obj, parent_key="", out=None, depth=0):
+def _walk_json(obj, parent_key="", out=None, depth=0, page_slug=None):
     if out is None:
         out = []
     if depth > 8 or len(out) > 50:
         return out
     if isinstance(obj, list):
-        cand = _chapter_list_candidate(obj, parent_key)
+        cand = _chapter_list_candidate(obj, parent_key, page_slug)
         if cand:
             out.append(cand)
         for item in obj[:200]:
             if isinstance(item, (dict, list)):
-                _walk_json(item, parent_key, out, depth + 1)
+                _walk_json(item, parent_key, out, depth + 1, page_slug)
     elif isinstance(obj, dict):
+        # Se este objeto é uma obra com slug diferente do da página, tudo
+        # dentro dele (inclusive a lista "chapters" dele) é de outro mangá:
+        # não desce nele. Sem slug, ou com o slug certo, desce normal.
+        obj_slug = _slug_from_dict(obj)
+        if page_slug and obj_slug and obj_slug != page_slug:
+            return out
         for k, v in obj.items():
             if isinstance(v, (dict, list)):
-                _walk_json(v, k, out, depth + 1)
+                _walk_json(v, k, out, depth + 1, page_slug)
     return out
 
 
-def _chapter_from_json(objects):
+def _chapter_from_json(objects, page_url=None):
+    page_slug = _slug_from_url(page_url)
     candidates = []
     for obj in objects:
         try:
-            candidates.extend(_walk_json(obj))
+            candidates.extend(_walk_json(obj, page_slug=page_slug))
         except RecursionError:
             continue
     if not candidates:
@@ -788,8 +865,13 @@ def discover_chapter_number(soup, json_sources=None, page_url=None):
     found = _chapter_from_hrefs(soup, page_url)
     if found:
         return found
+    # Aba "Capítulos N": o site diz o total da obra. Vale mais que o JSON,
+    # que pode ser uma lista global com os capítulos de outras obras.
+    tab = _chapter_count_from_tabs(soup)
+    if tab:
+        return tab
     objects = list(json_sources or []) + _json_from_scripts(soup)
-    return _chapter_from_json(objects)
+    return _chapter_from_json(objects, page_url)
 
 
 def _extract_from_soup(soup, selector, pattern, json_sources=None, page_url=None):
@@ -1106,7 +1188,11 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                 srcs = _json_sources()
                 if len(srcs) != json_state["count"]:
                     json_state["count"] = len(srcs)
-                    json_state["found"] = _chapter_from_json(srcs) is not None
+                    # Com o slug da página, listas globais (outras obras)
+                    # não contam como "capítulos desta obra" — era isso que
+                    # fazia o app achar que já tinha achado o capítulo e
+                    # pular o clique na aba "Capítulos" do NexusToons.
+                    json_state["found"] = _chapter_from_json(srcs, url) is not None
                 return json_state["found"]
 
             def _visible_now():
@@ -1118,9 +1204,14 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                 if _is_default_pattern(pattern):
                     if _chapter_from_hrefs(soup_now, url):
                         return True
+                    # A aba "Capítulos N" já diz o total da obra: não
+                    # precisa clicar pra abrir a lista (que é virtualizada
+                    # e pode devolver um capítulo do meio conforme a rolagem).
+                    if _chapter_count_from_tabs(soup_now):
+                        return True
                     if _json_has_chapters():
                         return True
-                    if _chapter_from_json(_json_from_scripts(soup_now)):
+                    if _chapter_from_json(_json_from_scripts(soup_now), url):
                         return True
                 return False
 
@@ -1822,7 +1913,7 @@ def _parse_chapter(raw):
 @login_required
 def my_list():
     """Minha Lista, estilo MyAnimeList: em qual capítulo você está em cada
-    mangá, status (lendo, concluído...) e nota, comparando com o último
+    mangá e o status (lendo, concluído...), comparando com o último
     capítulo notificado pra mostrar quantos faltam."""
     user_id = session["user_id"]
     status_filter = request.args.get("status", "").strip()
@@ -1830,11 +1921,17 @@ def my_list():
         status_filter = ""
     conn = get_db()
     rows = conn.execute(
-        "SELECT g.*, COUNT(m.id) AS source_count FROM groups g "
+        # Colunas explícitas (nunca g.*): o GROUP BY do Postgres exige que
+        # toda coluna selecionada esteja nele, e bancos antigos ainda têm
+        # a coluna 'score' que a Minha Lista não usa mais — com g.* ela
+        # quebraria o GROUP BY no Postgres e seria selecionada à toa.
+        "SELECT g.user_id, g.group_name, g.last_notified_chapter, g.last_notified_at, "
+        "g.webhook_url, g.current_chapter, g.reading_status, g.progress_updated_at, "
+        "COUNT(m.id) AS source_count FROM groups g "
         "JOIN mangas m ON m.user_id = g.user_id AND m.group_name = g.group_name "
         "WHERE g.user_id = ? GROUP BY g.user_id, g.group_name, g.last_notified_chapter, "
         "g.last_notified_at, g.webhook_url, g.current_chapter, g.reading_status, "
-        "g.score, g.progress_updated_at ORDER BY g.group_name",
+        "g.progress_updated_at ORDER BY g.group_name",
         (user_id,),
     ).fetchall()
     conn.close()
@@ -1855,7 +1952,6 @@ def my_list():
             "group_name": g["group_name"],
             "current_chapter": current,
             "reading_status": status,
-            "score": g["score"],
             "last_notified_chapter": last,
             "last_notified_at": g["last_notified_at"],
             "source_count": g["source_count"],
@@ -1913,16 +2009,6 @@ def update_progress():
     status = request.form.get("reading_status", "lendo").strip()
     if status not in READING_STATUSES:
         status = "lendo"
-    score_raw = request.form.get("score", "").strip()
-    score = None
-    if score_raw:
-        try:
-            score = int(score_raw)
-            if score < 1 or score > 10:
-                raise ValueError
-        except ValueError:
-            flash("A nota vai de 1 a 10 (ou deixe em branco).")
-            return redirect(url_for("my_list", status=status_filter) if status_filter else url_for("my_list"))
     conn = get_db()
     group = _owned_group(conn, user_id, group_name)
     if not group:
@@ -1931,9 +2017,9 @@ def update_progress():
         return redirect(url_for("my_list"))
     get_group(conn, user_id, group_name)
     conn.execute(
-        "UPDATE groups SET current_chapter = ?, reading_status = ?, score = ?, "
+        "UPDATE groups SET current_chapter = ?, reading_status = ?, "
         "progress_updated_at = ? WHERE user_id = ? AND group_name = ?",
-        (current, status, score, datetime.now().isoformat(timespec="seconds"), user_id, group_name),
+        (current, status, datetime.now().isoformat(timespec="seconds"), user_id, group_name),
     )
     conn.commit()
     conn.close()

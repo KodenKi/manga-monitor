@@ -54,9 +54,6 @@
       <div class="progress-head">
         <span class="progress-name">{{ item.group_name }}</span>
         <span class="badge status-{{ item.reading_status }}">{{ statuses[item.reading_status] }}</span>
-        {% if item.score is not none %}
-          <span class="badge">★ {{ item.score }}/10</span>
-        {% endif %}
         <span class="group-meta">{{ item.source_count }} fonte(s)</span>
       </div>
 
@@ -96,14 +93,6 @@
           <select name="reading_status">
             {% for key, label in statuses.items() %}
               <option value="{{ key }}" {{ 'selected' if item.reading_status == key }}>{{ label }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Nota
-          <select name="score">
-            <option value="">Sem nota</option>
-            {% for n in range(1, 11) %}
-              <option value="{{ n }}" {{ 'selected' if item.score == n }}>{{ n }}</option>
             {% endfor %}
           </select>
         </label>

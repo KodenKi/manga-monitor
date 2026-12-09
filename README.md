@@ -256,7 +256,27 @@ confiável, e para na primeira que der resultado:
 
 Nos dados JSON também vale a regra da sequência: uma lista com números
 espalhados (ex: o capítulo mais recente de cada título recomendado) não é
-uma lista de capítulos e é ignorada.
+uma lista de capítulos e é ignorada. E o JSON só vale se for **deste
+mangá**: uma lista global (ex: `/api/mangas?limit=50` do NexusToons, que
+traz os capítulos recentes de várias obras) é ignorada quando os itens
+trazem o slug de outra obra — antes disso o app podia pegar o capítulo
+de um recomendado qualquer (ex: 197) e achar que era o da obra.
+
+**Número da aba "Capítulos N" (NexusToons e parecidos):** quando a lista
+de capítulos é virtualizada (só uma fatia dela existe no HTML, e a fatia
+muda conforme a rolagem), ler a lista pode devolver qualquer capítulo
+do meio (197, 120, 30...). Nesses sites o app usa o número da própria
+aba — "Capítulos 224" — ou da estatística "224 CAPÍTULOS", que é o
+total da obra segundo o site. Isso também evita o problema do JSON
+global acima: com o número da aba já conhecido, o app nem precisa
+clicar na aba nem confiar no JSON.
+
+> Se um grupo já tiver o "último capítulo notificado" travado num número
+> errado e alto demais por causa de uma leitura antiga (ex: 261 num
+> manhwa que está no 224), corrigir a detecção sozinha não basta: o app
+> só avisa de capítulos **maiores** que esse número. Ajuste o número do
+> grupo na mão (Início → Ver fontes e configurações → 🔢 Último
+> capítulo notificado) pro capítulo atual de verdade.
 
 As estratégias 5 e 6 só valem com o regex padrão: se você definiu um regex
 próprio numa fonte, o app respeita e não adivinha nada além disso.
@@ -434,9 +454,9 @@ ocupa muito pouco espaço (é só texto, sem imagens).
 
 Na aba **"Minha Lista"** (menu do topo, ao lado de "Início") fica, pra
 cada mangá cadastrado: em qual capítulo você está, o status (Lendo,
-Concluído, Pausado, Dropado ou Quero ler), uma nota de 1 a 10 e quantos
-capítulos faltam até o último capítulo notificado — com uma barrinha de
-progresso. Dá pra filtrar a lista por status.
+Concluído, Pausado, Dropado ou Quero ler) e quantos capítulos faltam
+até o último capítulo notificado — com uma barrinha de progresso. Dá
+pra filtrar a lista por status.
 
 - O progresso é salvo **por mangá (grupo)**, não por fonte: tanto faz por
   qual site você lê, o capítulo atual é o mesmo.
