@@ -278,6 +278,25 @@ clicar na aba nem confiar no JSON.
 > grupo na mão (Início → Ver fontes e configurações → 🔢 Último
 > capítulo notificado) pro capítulo atual de verdade.
 
+**Sakura Mangás (lista que demora pra aparecer):** a página é um
+aplicativo JavaScript — o HTML inicial vem quase vazio e a lista só
+aparece depois de ~15-20s (Cloudflare + tela de carregamento própria).
+Antes o app lia a página assim que não via a lista e concluía que não
+havia capítulo nenhum. Agora, antes de clicar em qualquer aba ou rolar,
+ele espera a lista aparecer por até 20s (checando 1x/s, e saindo na
+hora que ela aparece — site rápido não paga nada por isso). A lista vem
+em ordem do mais recente pro mais antigo, com o "Cap. 255" no topo, e
+o número está no texto do item e na URL (`/obras/dandadan/255`; o
+decimal vira hífen na URL: 252.5 é `/252-5`). Dois cuidados: os botões
+"Recentes"/"Antigos" são da seção de **comentários**, não dos
+capítulos, e o app não clica mais em abas sem nome de capítulo por
+isso (antes ele clicava nesses botões às cegas e a lista continuava
+sumida). E a Cloudflare do site varia conforme o ambiente: num acesso
+ela passou sozinha, noutro bloqueou tudo ("Sorry, you have been
+blocked") sem nem ter captcha pra resolver — nesse caso não é o app
+que falha, é o site bloqueando o servidor do monitor; o jeito é tentar
+de novo mais tarde.
+
 **MangaFire ("Ch. 255"):** esse site escreve o capítulo como "Ch. 255
 Official - Vol 26 - ..." e o link não traz o número na URL (só um
 código, ex: `/chapter/605j517`), então o número tem que ser lido do

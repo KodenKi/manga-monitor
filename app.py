@@ -951,7 +951,9 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
     clica, parando assim que a lista aparecer. Tenta no máximo 2 itens de
     cada tipo e respeita um limite total de tempo, pra não demorar nem
     mexer demais na página. 'is_visible' é uma função que diz se a lista
-    já apareceu. Devolve True se apareceu."""
+    já apareceu. Devolve True se apareceu. Só clica em aba/botão cujo
+    nome fala de capítulos — nunca às cegas em abas sem nome (ver o
+    comentário no fim da função)."""
     deadline = time.monotonic() + max_seconds
     locators = (
         page.get_by_role("tab", name=_CHAPTER_TAB_REGEX),
@@ -982,26 +984,13 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
                 page.wait_for_timeout(1000)
                 waited += 1000
 
-    # Nenhum rótulo conhecido funcionou: tenta as abas da página (role=tab)
-    # uma a uma, já que o nome da aba dos capítulos pode ser outro.
-    try:
-        tabs = page.get_by_role("tab")
-        total_tabs = tabs.count()
-    except Exception:
-        total_tabs = 0
-    for i in range(min(total_tabs, 6)):
-        if time.monotonic() > deadline:
-            return False
-        try:
-            tabs.nth(i).click(timeout=2000)
-        except Exception:
-            continue
-        waited = 0
-        while waited <= 1500 and time.monotonic() <= deadline:
-            if is_visible():
-                return True
-            page.wait_for_timeout(1000)
-            waited += 1000
+    # Se nenhum rótulo conhecido funcionou, NÃO clica em abas sem nome:
+    # clicar às cegas já causou problema de verdade — no Sakura Mangás
+    # os botões "Recentes"/"Antigos" são da seção de comentários (não
+    # dos capítulos), então o app clicava neles, reordenava os
+    # comentários e a lista de capítulos continuava sumida. Aba sem o
+    # nome de capítulo quase nunca é a aba de capítulos, e o clique
+    # pode mudar a página (ordenação, anúncio) sem ajudar em nada.
     return False
 
 
@@ -1299,8 +1288,22 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                 html = page.content()
                 attempts += 1
 
-            # Se a lista de capítulos ainda não apareceu, tenta (1) abrir a
-            # aba "Capítulos" e (2) rolar a página, pra listas preguiçosas.
+            # A lista pode demorar pra renderizar por JavaScript: o Sakura
+            # Mangás, por exemplo, mostra a tela de carregamento por
+            # ~15-20s depois da navegação, e o HTML inicial vem quase
+            # vazio (nenhum link de capítulo no DOM). Antes o app ia
+            # direto clicar em aba/rolar assim que não via a lista, e
+            # podia ler a página antes dela existir. Então espera a
+            # lista aparecer (até 20s, checando 1x/s, e sai na hora que
+            # ela aparece — site rápido não paga nada por isso) antes
+            # de tentar qualquer clique. Só depois, se ela continuar
+            # sumida, tenta (1) abrir a aba "Capítulos" e (2) rolar.
+            if not _looks_like_challenge_page(html) and not _visible_now():
+                _wait_deadline = time.monotonic() + 20
+                while not _visible_now() and time.monotonic() < _wait_deadline:
+                    page.wait_for_timeout(1000)
+                html = page.content()
+
             tab_result = None  # None = não tentou clicar; True/False = resultado
             if not _looks_like_challenge_page(html) and not _visible_now():
                 try:
