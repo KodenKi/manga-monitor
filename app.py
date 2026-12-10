@@ -123,7 +123,7 @@ HEADERS = {
                   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 }
 
-DEFAULT_CHAPTER_REGEX = r"\b(?:cap[íi]tulo|chapter|cap\.?|epis[oó]dio|ep\.?)\s*[:\-]?\s*(\d+(?:\.\d+)?)"
+DEFAULT_CHAPTER_REGEX = r"\b(?:cap[íi]tulo|chapter|cap\.?|ch\.?|epis[oó]dio|ep\.?)\s*[:\-]?\s*(\d+(?:\.\d+)?)"
 
 # Status da "Minha Lista" (estilo MyAnimeList). A chave é o que fica salvo
 # no banco; o valor é o rótulo mostrado na tela.
@@ -436,10 +436,12 @@ def extract_chapter_number(text, pattern):
 
 
 # Rótulo de capítulo no INÍCIO de um texto curto: "Capítulo 222", "Cap. 222",
-# "Chapter 222 - Título". Comentários e sinopses costumam citar capítulos no
-# meio de frases, então exigir o início ajuda a não confundir com eles.
+# "Chapter 222 - Título", "Ch. 255" (MangaFire). Comentários e sinopses
+# costumam citar capítulos no meio de frases, então exigir o início ajuda
+# a não confundir com eles. O "ch\.?" precisa vir depois de "chapter" na
+# lista, senão "Chapter" seria lido como "Ch" + resto.
 _LABEL_RE = re.compile(
-    r"^\s*(?:cap[ií]tulo|chapter|cap\.?|epis[oó]dio|ep\.?)\s*[:\-#]?\s*(\d+(?:[.,]\d+)?)\b",
+    r"^\s*(?:cap[ií]tulo|chapter|cap\.?|ch\.?|epis[oó]dio|ep\.?)\s*[:\-#]?\s*(\d+(?:[.,]\d+)?)\b",
     re.IGNORECASE,
 )
 

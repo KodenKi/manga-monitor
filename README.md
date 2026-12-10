@@ -278,6 +278,20 @@ clicar na aba nem confiar no JSON.
 > grupo na mão (Início → Ver fontes e configurações → 🔢 Último
 > capítulo notificado) pro capítulo atual de verdade.
 
+**MangaFire ("Ch. 255"):** esse site escreve o capítulo como "Ch. 255
+Official - Vol 26 - ..." e o link não traz o número na URL (só um
+código, ex: `/chapter/605j517`), então o número tem que ser lido do
+texto do link. O padrão do app não conhecia a abreviação "Ch.", então
+ignorava todos os links e dizia que não achou nada — agora ele lê
+"Ch. 255", "Ch 255", "Ch.255" (o texto visível às vezes vem sem espaço)
+e decimais como "Ch.23.5". A lista já vem visível com a aba "Chapters"
+selecionada, sem precisar clicar; o mesmo número se repete em vários
+idiomas (255 em português, francês, espanhol e inglês), mas o maior
+número é o mesmo em todos. Detalhe: clicar na aba pode abrir um
+popunder de anúncio e roubar o clique, e é por isso que o diagnóstico
+antigo dizia "lista apareceu: não" mesmo com a lista já na tela — com
+a detecção funcionando, o app nem precisa clicar.
+
 **Por que uma checagem com navegador demorava tanto (e o que foi
 otimizado):** cada vez que o app perguntava "a lista já apareceu?" ele
 baixava o HTML inteiro e re-analisava a página toda (links, rótulos,
