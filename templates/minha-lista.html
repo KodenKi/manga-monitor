@@ -115,6 +115,12 @@
         {% if item.progress_updated_at %}
           <span class="group-meta">atualizado em {{ item.progress_updated_at }}</span>
         {% endif %}
+        <form method="post" action="{{ url_for('delete_group') }}" class="inline-form"
+              onsubmit="return confirm('Excluir o grupo {{ item.group_name }} inteiro, com todas as fontes? Isso também apaga o histórico.');">
+          <input type="hidden" name="group_name" value="{{ item.group_name }}">
+          <input type="hidden" name="return_to" value="my_list">
+          <button type="submit" class="btn-secondary danger-btn">Excluir grupo</button>
+        </form>
       </div>
     </article>
     {% endfor %}

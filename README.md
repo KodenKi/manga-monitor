@@ -278,6 +278,42 @@ clicar na aba nem confiar no JSON.
 > grupo na mão (Início → Ver fontes e configurações → 🔢 Último
 > capítulo notificado) pro capítulo atual de verdade.
 
+**Por que uma checagem com navegador demorava tanto (e o que foi
+otimizado):** cada vez que o app perguntava "a lista já apareceu?" ele
+baixava o HTML inteiro e re-analisava a página toda (links, rótulos,
+hrefs, JSON) — e perguntava de 500 em 500ms, por vários segundos, em
+cada tentativa de aba. Uma fonte lenta segurava o navegador (só um roda
+por vez) e atrasava as outras. Agora: a pergunta é feita no máximo 1x
+por segundo; se o HTML não mudou desde a última pergunta, a resposta é
+reaproveitada sem re-analisar; o teste da aba "Capítulos N" (só olha
+botões, bem mais barato) vem antes da varredura de todos os links; se
+o total já é conhecido pela aba, a varredura da lista virtualizada é
+pulada; e o diagnóstico final reusa o HTML já analisado em vez de
+re-analisar 2x. O resultado detectado não muda — só o tempo e a CPU
+por checagem, principalmente nas fontes que caem no modo navegador.
+Se uma fonte continuar com problema depois disso, o motivo está no
+"Último diagnóstico" dela (tela Editar da fonte): copie e mande pra
+quem estiver ajudando, que é lá que dá pra ver se o site mudou, bloqueou
+ou a lista mudou de lugar.
+
+**Navegação lenta / timeout do navegador (ex: MangaDash):** antes o app
+tentava `networkidle` primeiro (30s) e só depois `domcontentloaded`
+(mais 30s) — e se o segundo também estourasse, a checagem falhava
+inteira e a fonte acumulava falhas, mesmo com a página já carregada.
+Agora vai direto pro `domcontentloaded` com 45s (é o evento que importa;
+`networkidle` quase nunca chega em sites com analytics/polling e `load`
+esperaria até imagens travadas, como a capa quebrada do MangaDash). Se
+nem assim o evento chegar, o app **segue com o HTML parcial** em vez de
+falhar, e registra no diagnóstico "Navegação lenta: domcontentloaded
+não chegou em 45s..." — só desiste de verdade se não houver conteúdo
+aproveitável. Na prática, a página do MangaDash carrega rápido num
+navegador normal (lista completa, último cap. 255), então o timeout de
+30s era do ambiente do monitor (navegador headless / rede dele, ou uma
+requisição travada segurando o evento), não da página em si. Detalhe:
+o botão dela diz "Capítulos (259)", mas o capítulo mais recente é o
+255 — total de itens da lista não é o número do último capítulo, por
+isso a lista em si (quando aparece) vale mais que o total da aba.
+
 As estratégias 5 e 6 só valem com o regex padrão: se você definiu um regex
 próprio numa fonte, o app respeita e não adivinha nada além disso.
 
@@ -465,9 +501,15 @@ pra filtrar a lista por status.
   notificado (útil quando você lê tudo que saiu de uma vez).
 - Na tela inicial, cada grupo que já tem progresso salvo mostra "📖 você:
   cap. X" e quantos faltam, também com o botão "+1 cap.".
-- Se você apagar todas as fontes de um mangá, ele some da Minha Lista,
+- Se você apagar as fontes de um mangá uma a uma, ele some da Minha Lista,
   mas o progresso fica guardado no banco e volta se você cadastrar o
-  grupo de novo com o mesmo nome.
+  grupo de novo com o mesmo nome. Já apagar o **grupo inteiro** (abaixo)
+  apaga o progresso junto, de propósito.
+- **Excluir grupo:** tem um botão "🗑 Excluir grupo inteiro" em cada grupo
+  na tela inicial e um "Excluir grupo" no card da Minha Lista. Ele apaga
+  o grupo com todas as fontes, o webhook próprio, o último capítulo
+  notificado, o histórico de capítulos daquele grupo e o progresso da
+  Minha Lista. Pede confirmação antes e não dá pra desfazer.
 - Atualizar o app não apaga o progresso: na primeira inicialização depois
   da atualização, o banco existente ganha as colunas novas sozinho
   (funciona em SQLite e em Postgres).

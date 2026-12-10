@@ -919,10 +919,12 @@ _CHAPTER_TAB_REGEX = re.compile(
 )
 
 
-def _chapters_dom_visible(html, selector, pattern):
+def _chapters_dom_visible(html, selector, pattern, soup=None):
     """A lista aparece no próprio HTML (seletor manual ou links/rótulos de
-    capítulo em sequência)? Não conta dados JSON."""
-    soup = BeautifulSoup(html, "html.parser")
+    capítulo em sequência)? Não conta dados JSON. Aceita um soup já
+    analisado pra não re-analisar o HTML inteiro à toa."""
+    if soup is None:
+        soup = BeautifulSoup(html, "html.parser")
     if selector and soup.select_one(selector) is not None:
         return True
     return auto_detect_chapter_text(soup, pattern or DEFAULT_CHAPTER_REGEX) is not None
@@ -954,6 +956,10 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
         page.get_by_role("button", name=_CHAPTER_TAB_REGEX),
         page.get_by_text(_CHAPTER_TAB_REGEX),
     )
+    # Checa no máximo 1x por segundo (antes era a cada 500ms): cada checagem
+    # baixa o HTML inteiro e re-analisa a página, então checar 2x por segundo
+    # só gastava CPU e segurava o navegador — a lista não aparece em 500ms
+    # e some em 1000ms. O prazo total continua respeitado dentro do loop.
     for locator in locators:
         try:
             total = locator.count()
@@ -968,11 +974,11 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
                 continue
             # dá até ~3s pra lista aparecer depois do clique
             waited = 0
-            while waited <= 3000:
+            while waited <= 3000 and time.monotonic() <= deadline:
                 if is_visible():
                     return True
-                page.wait_for_timeout(500)
-                waited += 500
+                page.wait_for_timeout(1000)
+                waited += 1000
 
     # Nenhum rótulo conhecido funcionou: tenta as abas da página (role=tab)
     # uma a uma, já que o nome da aba dos capítulos pode ser outro.
@@ -989,11 +995,11 @@ def _try_open_chapter_tab(page, is_visible, max_seconds=8):
         except Exception:
             continue
         waited = 0
-        while waited <= 1500:
+        while waited <= 1500 and time.monotonic() <= deadline:
             if is_visible():
                 return True
-            page.wait_for_timeout(500)
-            waited += 500
+            page.wait_for_timeout(1000)
+            waited += 1000
     return False
 
 
@@ -1056,10 +1062,12 @@ def _sweep_virtual_list(page):
     return snapshots
 
 
-def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=None):
+def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=None, soup=None):
     """Resumo curto do que o navegador viu, pra entender por que a lista de
-    capítulos não apareceu sem precisar abrir o Inspecionar na mão."""
-    soup = BeautifulSoup(html, "html.parser")
+    capítulos não apareceu sem precisar abrir o Inspecionar na mão.
+    Aceita um soup já analisado pra não re-analisar o HTML inteiro à toa."""
+    if soup is None:
+        soup = BeautifulSoup(html, "html.parser")
 
     def short(t, n=40):
         t = re.sub(r"\s+", " ", t or "").strip()
@@ -1195,34 +1203,77 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                     json_state["found"] = _chapter_from_json(srcs, url) is not None
                 return json_state["found"]
 
-            def _visible_now():
-                soup_now = BeautifulSoup(page.content(), "html.parser")
-                if selector and soup_now.select_one(selector) is not None:
-                    return True
-                if auto_detect_chapter_text(soup_now, pattern or DEFAULT_CHAPTER_REGEX) is not None:
-                    return True
-                if _is_default_pattern(pattern):
-                    if _chapter_from_hrefs(soup_now, url):
-                        return True
-                    # A aba "Capítulos N" já diz o total da obra: não
-                    # precisa clicar pra abrir a lista (que é virtualizada
-                    # e pode devolver um capítulo do meio conforme a rolagem).
-                    if _chapter_count_from_tabs(soup_now):
-                        return True
-                    if _json_has_chapters():
-                        return True
-                    if _chapter_from_json(_json_from_scripts(soup_now), url):
-                        return True
-                return False
+            # Cache da última checagem de visibilidade: quem chama _visible_now
+            # fica perguntando de 1 em 1s se a lista já apareceu, e cada
+            # pergunta baixava o HTML inteiro e re-analisava tudo (links,
+            # rótulos, hrefs, JSON). Se o HTML não mudou desde a última
+            # pergunta, a resposta é a mesma — não re-analisa à toa.
+            _visible_cache = {"hash": None, "result": False}
 
+            def _visible_now():
+                html_now = page.content()
+                h = hashlib.sha256(html_now.encode("utf-8", errors="ignore")).hexdigest()
+                if h == _visible_cache["hash"]:
+                    return _visible_cache["result"]
+                soup_now = BeautifulSoup(html_now, "html.parser")
+                result = False
+                if selector and soup_now.select_one(selector) is not None:
+                    result = True
+                elif auto_detect_chapter_text(soup_now, pattern or DEFAULT_CHAPTER_REGEX) is not None:
+                    result = True
+                elif _is_default_pattern(pattern):
+                    # A aba "Capítulos N" já diz o total da obra: é o teste
+                    # mais barato (só olha botões) e vem primeiro, antes da
+                    # varredura cara de todos os links da página. Se ela
+                    # está lá, não precisa clicar pra abrir a lista (que é
+                    # virtualizada e pode devolver um capítulo do meio
+                    # conforme a rolagem).
+                    if _chapter_count_from_tabs(soup_now):
+                        result = True
+                    elif _chapter_from_hrefs(soup_now, url):
+                        result = True
+                    elif _json_has_chapters():
+                        result = True
+                    elif _chapter_from_json(_json_from_scripts(soup_now), url):
+                        result = True
+                _visible_cache["hash"] = h
+                _visible_cache["result"] = result
+                return result
+
+            # Navegação: vai direto pro domcontentloaded, que é o que a
+            # gente precisa (o DOM pronto). Antes tentava networkidle
+            # primeiro, que quase nunca chega em sites com analytics,
+            # polling, anúncios ou uma requisição travada — gastava 30s à
+            # toa e só depois tentava de novo. "load" seria pior ainda,
+            # porque espera imagens terminarem (ex: a capa quebrada do
+            # MangaDash) e uma imagem travada seguraria tudo.
+            # Se o domcontentloaded não chegar em 45s, NÃO falha a
+            # checagem de cara: timeout não quer dizer página vazia. Uma
+            # requisição travada pode segurar o evento enquanto a lista
+            # de capítulos já está no DOM (foi o caso do MangaDash, que
+            # carrega rápido num navegador normal e mesmo assim estourou
+            # os 30s no ambiente do monitor). Segue com o HTML parcial e
+            # deixa o diagnóstico registrar isso — só desiste de verdade
+            # se não houver conteúdo aproveitável.
+            _debug_local.goto_note = None
             try:
-                page.goto(url, wait_until="networkidle", timeout=30000)
-            except Exception:
-                # Alguns sites nunca ficam "ociosos" de rede (comentários,
-                # analytics, polling) — tenta de novo só esperando o HTML
-                # carregar, sem depender da rede ficar quieta.
-                page.goto(url, wait_until="domcontentloaded", timeout=30000)
-                page.wait_for_timeout(3000)
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            except Exception as e:
+                try:
+                    partial = page.content()
+                except Exception:
+                    partial = ""
+                if not partial or len(partial) < 500:
+                    raise
+                _debug_local.goto_note = (
+                    f"Navegação lenta: domcontentloaded não chegou em 45s "
+                    f"({e}); seguindo com o HTML parcial ({len(partial)} caracteres)."
+                )
+                print(f"[browser] {_debug_local.goto_note}")
+                try:
+                    page.wait_for_timeout(3000)
+                except Exception:
+                    pass
             if selector:
                 try:
                     page.wait_for_selector(selector, timeout=5000)
@@ -1271,9 +1322,22 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             # Lista virtualizada: só as linhas na tela existem no HTML, então
             # olha o topo e o fim da lista pra pegar o capítulo mais novo em
             # qualquer ordem. Só sem seletor manual e com o regex padrão.
+            # Mas se a aba "Capítulos N" já diz o total da obra, a varredura
+            # é redundante: ela rola a página 2x e re-analisa o HTML inteiro
+            # 2x pra chegar no mesmo número (ou pior, num número menor, se a
+            # fatia rolada não incluir o topo). Pula ela nesse caso.
             sweep_max = None
             sweep_lines = []
-            if not selector and _is_default_pattern(pattern) and not _looks_like_challenge_page(html):
+            diag_soup = BeautifulSoup(html, "html.parser")
+            tab_count = (
+                _chapter_count_from_tabs(diag_soup)
+                if _is_default_pattern(pattern) else None
+            )
+            if tab_count:
+                sweep_lines.append(
+                    f"Lista virtualizada: não varrida — total já conhecido pela aba 'Capítulos' ({tab_count[0]:g})"
+                )
+            elif not selector and _is_default_pattern(pattern) and not _looks_like_challenge_page(html):
                 try:
                     snaps = _sweep_virtual_list(page)
                     if snaps is None:
@@ -1291,15 +1355,23 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
 
             # Se mesmo assim a lista não apareceu, junta um diagnóstico do que
             # o navegador viu (só nesse caso, pra não gastar tempo à toa).
+            # Reusa o soup já analisado acima, em vez de re-analisar o HTML
+            # inteiro mais 2x (uma pro teste de visibilidade e outra pro
+            # diagnóstico) — era o caso mais caro, justamente o da fonte
+            # com problema, que sempre caía aqui.
             _debug_local.info = None
-            if not _looks_like_challenge_page(html) and not _chapters_dom_visible(html, selector, pattern):
+            if not _looks_like_challenge_page(html) and not _chapters_dom_visible(
+                html, selector, pattern, soup=diag_soup
+            ):
                 json_responses = []
                 for resp in seen_responses:
                     data, snippet = json_cache.get(id(resp), (None, None))
                     if data is not None:
                         json_responses.append((resp.url, resp.status, snippet))
                 try:
-                    _debug_local.info = _build_browser_diagnostic(html, json_responses, tab_result, sweep_lines)
+                    _debug_local.info = _build_browser_diagnostic(
+                        html, json_responses, tab_result, sweep_lines, soup=diag_soup
+                    )
                 except Exception as e:
                     _debug_local.info = f"(não consegui montar o diagnóstico: {e})"
         finally:
@@ -1335,6 +1407,12 @@ def fetch_text_js(url, selector, pattern=None):
     html, json_sources, sweep_max = result
     soup = BeautifulSoup(html, "html.parser")
     text = _extract_from_soup(soup, selector, pattern, json_sources, url)
+    # Se a navegação estourou o tempo mas seguiu com HTML parcial, registra
+    # isso no diagnóstico (antes da varredura, pra ela não perder a nota).
+    goto_note = getattr(_debug_local, "goto_note", None)
+    if goto_note:
+        base = getattr(_debug_local, "candidates_info", None)
+        _debug_local.candidates_info = "\n".join(([base] if base else []) + [goto_note])
     lines = getattr(_debug_local, "sweep_lines", None) or []
     if sweep_max is not None:
         # a varredura já inclui a posição inicial e os dois extremos da lista
@@ -1391,6 +1469,7 @@ def fetch_text_auto(manga):
     _debug_local.info = None
     _debug_local.candidates_info = None
     _debug_local.sweep_lines = None
+    _debug_local.goto_note = None
     url = manga["url"]
     selector = manga["selector"]
     pattern = manga["chapter_regex"] or DEFAULT_CHAPTER_REGEX
@@ -1864,6 +1943,41 @@ def test_group_webhook():
     ok, msg = try_send_test_webhook(webhook_url, group_name or "grupo")
     flash(msg)
     return redirect(url_for("index"))
+
+
+@app.route("/group/delete", methods=["POST"])
+@login_required
+def delete_group():
+    """Exclui o grupo inteiro: todas as fontes dele, o registro do grupo
+    (webhook próprio e último capítulo notificado) e o histórico de
+    capítulos dele. Como o progresso da Minha Lista fica no registro do
+    grupo, ele some da Minha Lista junto — não fica progresso órfão."""
+    user_id = session["user_id"]
+    group_name = request.form.get("group_name", "").strip()
+    return_to = request.form.get("return_to", "index").strip()
+    if return_to not in ("index", "my_list"):
+        return_to = "index"
+    if not group_name:
+        flash("Grupo não encontrado.")
+        return redirect(url_for(return_to))
+    conn = get_db()
+    count = conn.execute(
+        "SELECT COUNT(*) AS c FROM mangas WHERE user_id = ? AND group_name = ?",
+        (user_id, group_name),
+    ).fetchone()["c"]
+    if not count:
+        conn.close()
+        flash("Grupo não encontrado.")
+        return redirect(url_for(return_to))
+    conn.execute("DELETE FROM mangas WHERE user_id = ? AND group_name = ?", (user_id, group_name))
+    conn.execute("DELETE FROM groups WHERE user_id = ? AND group_name = ?", (user_id, group_name))
+    conn.execute(
+        "DELETE FROM chapter_history WHERE user_id = ? AND group_name = ?", (user_id, group_name)
+    )
+    conn.commit()
+    conn.close()
+    flash(f"Grupo '{group_name}' excluído com {count} fonte(s).")
+    return redirect(url_for(return_to))
 
 
 @app.route("/history")

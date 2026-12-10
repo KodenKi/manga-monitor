@@ -139,6 +139,13 @@
     </div>
     {% endif %}
 
+    <form method="post" action="{{ url_for('delete_group') }}" class="group-delete-form"
+          onsubmit="return confirm('Excluir o grupo {{ group_name }} inteiro, com todas as {{ mangas|length }} fonte(s)? Isso também tira ele da Minha Lista e apaga o histórico.');">
+      <input type="hidden" name="group_name" value="{{ group_name }}">
+      <input type="hidden" name="return_to" value="index">
+      <button type="submit" class="btn-link danger-link" title="Apaga o grupo, todas as fontes, o histórico e o progresso da Minha Lista">🗑 Excluir grupo inteiro</button>
+    </form>
+
     <details class="collapsible quick-add">
       <summary>+ Adicionar fonte a este grupo</summary>
       <form method="post" action="{{ url_for('add_manga') }}" class="inline-add-form">

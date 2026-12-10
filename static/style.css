@@ -384,6 +384,12 @@ td a { color: var(--accent); text-decoration: none; }
   margin-bottom: 0.6rem;
 }
 .group-progress .inline-form { margin-left: 0; }
+.group-delete-form { margin: 0 0 0.6rem; }
+.group-delete-form .btn-link { padding: 0; font-size: 0.8rem; }
+.danger-link { color: var(--danger); }
+.danger-link:hover { color: #ff8f8f; border-color: var(--danger); }
+.danger-btn { color: var(--danger); border-color: #5c2f2f; }
+.danger-btn:hover { border-color: var(--danger); }
 .badge-ok { color: #7ddb9a; border-color: #2f5c3a; }
 .badge-progress { color: #b9c4ff; border-color: #3a447a; }
 .status-concluido { color: #7ddb9a; border-color: #2f5c3a; }
