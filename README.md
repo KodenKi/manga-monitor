@@ -166,6 +166,30 @@ configuração da fonte. Também dá pra forçar uma checagem manual clicando em
 precisar apagar e recadastrar (o que faria perder o histórico e o progresso
 daquele grupo).
 
+**Quanto tempo até notificar:** o app varre as fontes a cada 15 minutos,
+mas só checa cada fonte quando ela vence: no modo intervalo (padrão 5h),
+a notificação pode levar até ~5h depois do lançamento, dependendo de
+quando foi a última checagem daquela fonte; no modo horário fixo, só
+naquele horário do dia (se o capítulo sair 1h depois, o aviso vem no dia
+seguinte). Se uma checagem **falhar** — erro de rede/timeout ou "nenhum
+número de capítulo encontrado" — o app tenta de novo em **30 minutos**,
+em vez de esperar o intervalo inteiro ou o dia seguinte (antes, uma
+única falha logo depois do lançamento empurrava o aviso pra 5h depois,
+em silêncio). Depois de 5 falhas seguidas ele manda um aviso de falha
+no Discord e volta pro ritmo normal, pra não ficar batendo num site que
+bloqueou de vez. Pra capítulo que você quer saber rápido, diminua o
+intervalo da fonte (ex: 1h) em vez do padrão de 5h.
+
+Se o capítulo for detectado mas o **Discord recusar a notificação**
+(webhook apagado/inválido, erro HTTP, ou nenhum webhook configurado),
+o app **não** marca o grupo como notificado: ele registra o motivo no
+diagnóstico da fonte e tenta avisar de novo na próxima checagem (retry
+em 30min, como nas outras falhas), até o webhook voltar a aceitar — o
+capítulo não se perde. E quando um capítulo detectado não gera aviso
+porque o "último capítulo notificado" do grupo já está maior ou igual
+a ele, o diagnóstico da fonte diz isso explicitamente, com os dois
+números.
+
 ## Várias fontes pro mesmo mangá (sem notificação duplicada)
 
 Se você acompanha o mesmo mangá em sites diferentes (porque um pode
@@ -346,6 +370,16 @@ requisição travada segurando o evento), não da página em si. Detalhe:
 o botão dela diz "Capítulos (259)", mas o capítulo mais recente é o
 255 — total de itens da lista não é o número do último capítulo, por
 isso a lista em si (quando aparece) vale mais que o total da aba.
+
+**Página navegando na hora de ler ("Page.content: Unable to retrieve
+content..."):** se a página estiver redirecionando bem no momento em
+que o app tenta ler o HTML (redirect da Cloudflare, do próprio site,
+anúncio...), o navegador recusa a leitura com esse erro. É transitório:
+agora o app espera a navegação assentar e tenta ler de novo algumas
+vezes, em vez de derrubar a checagem inteira e mostrar o erro cru em
+inglês no diagnóstico. Só se a página nunca parar de navegar é que a
+checagem conta como falha (e tenta de novo em 30min), com o motivo
+registrado em português no diagnóstico.
 
 As estratégias 5 e 6 só valem com o regex padrão: se você definiu um regex
 próprio numa fonte, o app respeita e não adivinha nada além disso.

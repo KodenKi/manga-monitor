@@ -945,6 +945,40 @@ def _chapters_already_visible(html, selector, pattern, page_url=None, json_sourc
     return False
 
 
+def _safe_page_content(page, retries=5):
+    """Lê o HTML da página tolerando navegação em andamento.
+
+    Se a página estiver navegando/redirecionando bem na hora da leitura
+    (redirect da Cloudflare, redirect do próprio site, anúncio...), o
+    Playwright levanta "Page.content: Unable to retrieve content because
+    the page is navigating and changing the content." — um erro
+    transitório, que antes derrubava a checagem inteira e aparecia cru
+    no diagnóstico. Aqui a gente espera a navegação assentar e tenta de
+    novo algumas vezes; só se a página nunca parar é que devolve vazio
+    (a checagem conta como falha e tenta de novo em 30min, com o motivo
+    registrado no diagnóstico em português)."""
+    last_error = None
+    for _ in range(retries):
+        try:
+            return page.content()
+        except Exception as e:
+            last_error = e
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=3000)
+            except Exception:
+                pass
+            try:
+                page.wait_for_timeout(500)
+            except Exception:
+                pass
+    _debug_local.content_note = (
+        f"A página ficou navegando/redirecionando e não deu pra ler o "
+        f"conteúdo dela nesta checagem ({last_error})."
+    )
+    print(f"[browser] {_debug_local.content_note}")
+    return ""
+
+
 def _try_open_chapter_tab(page, is_visible, max_seconds=8):
     """Alguns sites só mostram a lista de capítulos depois de clicar numa
     aba ou botão (ex: "Capítulos"). Procura esse tipo de aba/botão e
@@ -1045,11 +1079,18 @@ def _sweep_virtual_list(page):
     em baixo). Devolve None se não houver lista virtualizada."""
     snapshots = []
     for label, frac in (("topo", 0), ("fim", 1)):
-        info = page.evaluate(_SWEEP_JS, frac)
+        try:
+            info = page.evaluate(_SWEEP_JS, frac)
+        except Exception:
+            # Navegação no meio da varredura destrói o contexto da página
+            # ("Execution context was destroyed..."). É transitório igual
+            # ao erro de leitura do HTML: desiste da varredura nesta
+            # checagem em vez de derrubar a checagem inteira.
+            return None
         if info is None:
             return None
         page.wait_for_timeout(700)
-        snapshots.append((label, page.content()))
+        snapshots.append((label, _safe_page_content(page)))
     return snapshots
 
 
@@ -1202,7 +1243,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             _visible_cache = {"hash": None, "result": False}
 
             def _visible_now():
-                html_now = page.content()
+                html_now = _safe_page_content(page)
                 h = hashlib.sha256(html_now.encode("utf-8", errors="ignore")).hexdigest()
                 if h == _visible_cache["hash"]:
                     return _visible_cache["result"]
@@ -1247,13 +1288,11 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             # deixa o diagnóstico registrar isso — só desiste de verdade
             # se não houver conteúdo aproveitável.
             _debug_local.goto_note = None
+            _debug_local.content_note = None
             try:
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
             except Exception as e:
-                try:
-                    partial = page.content()
-                except Exception:
-                    partial = ""
+                partial = _safe_page_content(page)
                 if not partial or len(partial) < 500:
                     raise
                 _debug_local.goto_note = (
@@ -1270,7 +1309,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                     page.wait_for_selector(selector, timeout=5000)
                 except Exception:
                     pass  # segue mesmo se o seletor não aparecer a tempo
-            html = page.content()
+            html = _safe_page_content(page)
 
             # Alguns serviços de proteção (tipo Cloudflare) mostram uma tela
             # de "verificação de segurança" por alguns segundos antes de
@@ -1285,7 +1324,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                     page.wait_for_load_state("networkidle", timeout=4000)
                 except Exception:
                     pass
-                html = page.content()
+                html = _safe_page_content(page)
                 attempts += 1
 
             # A lista pode demorar pra renderizar por JavaScript: o Sakura
@@ -1302,7 +1341,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                 _wait_deadline = time.monotonic() + 20
                 while not _visible_now() and time.monotonic() < _wait_deadline:
                     page.wait_for_timeout(1000)
-                html = page.content()
+                html = _safe_page_content(page)
 
             tab_result = None  # None = não tentou clicar; True/False = resultado
             if not _looks_like_challenge_page(html) and not _visible_now():
@@ -1321,7 +1360,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                     except Exception as e:
                         print(f"[browser] não consegui rolar a página: {e}")
 
-            html = page.content()
+            html = _safe_page_content(page)
             json_sources = _json_sources()
 
             # Lista virtualizada: só as linhas na tela existem no HTML, então
@@ -1414,10 +1453,13 @@ def fetch_text_js(url, selector, pattern=None):
     text = _extract_from_soup(soup, selector, pattern, json_sources, url)
     # Se a navegação estourou o tempo mas seguiu com HTML parcial, registra
     # isso no diagnóstico (antes da varredura, pra ela não perder a nota).
-    goto_note = getattr(_debug_local, "goto_note", None)
-    if goto_note:
-        base = getattr(_debug_local, "candidates_info", None)
-        _debug_local.candidates_info = "\n".join(([base] if base else []) + [goto_note])
+    # O mesmo vale pra página que ficou navegando/redirecionando e não
+    # deixou ler o conteúdo.
+    for note in (getattr(_debug_local, "goto_note", None),
+                 getattr(_debug_local, "content_note", None)):
+        if note:
+            base = getattr(_debug_local, "candidates_info", None)
+            _debug_local.candidates_info = "\n".join(([base] if base else []) + [note])
     lines = getattr(_debug_local, "sweep_lines", None) or []
     if sweep_max is not None:
         # a varredura já inclui a posição inicial e os dois extremos da lista
@@ -1475,6 +1517,7 @@ def fetch_text_auto(manga):
     _debug_local.candidates_info = None
     _debug_local.sweep_lines = None
     _debug_local.goto_note = None
+    _debug_local.content_note = None
     url = manga["url"]
     selector = manga["selector"]
     pattern = manga["chapter_regex"] or DEFAULT_CHAPTER_REGEX
@@ -1498,10 +1541,27 @@ def fetch_text_auto(manga):
     return text, False
 
 
+def _post_discord(webhook, payload):
+    """Manda pro webhook e diz se o Discord aceitou: (True, None) ou
+    (False, motivo). Antes o retorno era ignorado — webhook apagado,
+    erro 404/429 ou falta de webhook faziam a notificação sumir em
+    silêncio e, pior, o capítulo era marcado como notificado mesmo
+    assim, então nunca mais era avisado."""
+    if not webhook:
+        return False, "nenhum webhook do Discord configurado (nem no grupo, nem em Configurações)"
+    try:
+        resp = requests.post(webhook, json=payload, timeout=10)
+    except requests.RequestException as e:
+        print(f"[discord] falha ao enviar: {e}")
+        return False, f"erro de rede ao enviar pro Discord: {e}"
+    if 200 <= resp.status_code < 300:
+        return True, None
+    print(f"[discord] webhook respondeu {resp.status_code}")
+    return False, f"o Discord respondeu HTTP {resp.status_code} (webhook apagado ou inválido?)"
+
+
 def send_discord_notification(user_id, manga_name, group_name, group_webhook, url, chapter_num):
     webhook = group_webhook or get_setting(user_id, "discord_webhook")
-    if not webhook:
-        return
     if chapter_num is not None:
         chap_txt = f"Capítulo **{chapter_num:g}**"
     else:
@@ -1509,19 +1569,24 @@ def send_discord_notification(user_id, manga_name, group_name, group_webhook, ur
     payload = {
         "content": f"📚 **{group_name}** tem {chap_txt} disponível!\nDetectado via: {manga_name}\n{url}"
     }
-    try:
-        requests.post(webhook, json=payload, timeout=10)
-    except requests.RequestException as e:
-        print(f"[discord] falha ao notificar: {e}")
+    return _post_discord(webhook, payload)
 
 
 FAILURE_THRESHOLD = 5  # avisa depois de N falhas seguidas de checagem
 
+# Depois de uma falha (erro de rede/timeout ou "nenhum número de capítulo
+# encontrado"), tenta de novo em 30min em vez de esperar o intervalo
+# inteiro da fonte (padrão 5h) ou o dia seguinte (horário fixo). Antes,
+# uma única checagem que falhasse logo depois do lançamento do capítulo
+# empurrava a notificação pra 5h depois, sem nenhum aviso. O retry
+# rápido vale só enquanto as falhas não chegam no limite acima: passou
+# dele, o aviso de falha já foi mandado e a fonte volta pro ritmo normal
+# (pra não ficar batendo de 30 em 30min num site que bloqueou de vez).
+FAILURE_RETRY_HOURS = 0.5
+
 
 def send_discord_failure_warning(user_id, manga_name, group_name, group_webhook, url, failures, error_msg):
     webhook = group_webhook or get_setting(user_id, "discord_webhook")
-    if not webhook:
-        return
     payload = {
         "content": (
             f"⚠️ **{manga_name}** (grupo: {group_name}) está falhando há {failures} checagens seguidas.\n"
@@ -1531,10 +1596,7 @@ def send_discord_failure_warning(user_id, manga_name, group_name, group_webhook,
             f"Dá uma olhada quando puder — as checagens continuam tentando sozinhas."
         )
     }
-    try:
-        requests.post(webhook, json=payload, timeout=10)
-    except requests.RequestException as e:
-        print(f"[discord] falha ao avisar sobre erro: {e}")
+    return _post_discord(webhook, payload)
 
 
 # Se uma fonte de repente "pula" mais capítulos que isso em relação ao último
@@ -1574,8 +1636,9 @@ def check_manga(manga_id):
         )
         if failures >= FAILURE_THRESHOLD and not manga["failure_notified"]:
             group = get_group(conn, user_id, group_name)
-            send_discord_failure_warning(user_id, manga["name"], group_name, group["webhook_url"], manga["url"], failures, str(e))
-            conn.execute("UPDATE mangas SET failure_notified = 1 WHERE id = ?", (manga_id,))
+            warned, _ = send_discord_failure_warning(user_id, manga["name"], group_name, group["webhook_url"], manga["url"], failures, str(e))
+            if warned:
+                conn.execute("UPDATE mangas SET failure_notified = 1 WHERE id = ?", (manga_id,))
         print(f"[check] erro ao checar {manga['name']}: {e}")
         conn.commit()
         conn.close()
@@ -1585,13 +1648,6 @@ def check_manga(manga_id):
     if newly_detected_js:
         conn.execute("UPDATE mangas SET js_detected = 1 WHERE id = ?", (manga_id,))
 
-    # Checagem deu certo: zera contador de falhas se algum dia falhou antes.
-    if manga["consecutive_failures"]:
-        conn.execute(
-            "UPDATE mangas SET consecutive_failures = 0, last_error = NULL, failure_notified = 0 WHERE id = ?",
-            (manga_id,),
-        )
-
     new_hash = hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
     chapter_num = extract_chapter_number(text, pattern)
     is_first_check = manga["last_hash"] is None
@@ -1600,7 +1656,17 @@ def check_manga(manga_id):
     # Diagnóstico: se mesmo depois de tudo (seletor/JS) não achou nenhum
     # número de capítulo, guarda uma prévia do que foi recebido — ajuda a
     # entender se o problema é bloqueio anti-bot, seletor errado, etc.
+    ok_msg = None
     if chapter_num is not None:
+        # Checagem deu certo de verdade (achou o número): zera o contador
+        # de falhas. Antes isso zerava sempre que a busca não dava erro,
+        # mesmo sem achar capítulo nenhum, então uma fonte que parava de
+        # detectar nunca acumulava falhas nem disparava o aviso.
+        if manga["consecutive_failures"]:
+            conn.execute(
+                "UPDATE mangas SET consecutive_failures = 0, failure_notified = 0 WHERE id = ?",
+                (manga_id,),
+            )
         how = getattr(_debug_local, "candidates_info", None)
         browser_view = getattr(_debug_local, "info", None)
         ok_msg = f"Capítulo detectado: {chapter_num:g}." + (f"\n{how}" if how else "")
@@ -1612,6 +1678,11 @@ def check_manga(manga_id):
         )
 
     if chapter_num is None:
+        # Não achar número nenhum também é falha da fonte (site mudou,
+        # bloqueou, lista não renderizou...), igual a um erro de rede:
+        # conta pro aviso de falha e pro retry rápido de 30min, em vez
+        # de ficar silencioso até a próxima checagem do intervalo (5h).
+        failures = (manga["consecutive_failures"] or 0) + 1
         preview = (text or "").strip()[:200]
         msg = f"Nenhum número de capítulo encontrado. Prévia do conteúdo recebido: {preview!r}"
         seen_info = getattr(_debug_local, "candidates_info", None)
@@ -1621,9 +1692,14 @@ def check_manga(manga_id):
         if extra:
             msg += "\n" + extra
         conn.execute(
-            "UPDATE mangas SET last_error = ? WHERE id = ?",
-            (msg[:4000], manga_id),
+            "UPDATE mangas SET last_error = ?, consecutive_failures = ? WHERE id = ?",
+            (msg[:4000], failures, manga_id),
         )
+        if failures >= FAILURE_THRESHOLD and not manga["failure_notified"]:
+            group = get_group(conn, user_id, group_name)
+            warned, _ = send_discord_failure_warning(user_id, manga["name"], group_name, group["webhook_url"], manga["url"], failures, msg)
+            if warned:
+                conn.execute("UPDATE mangas SET failure_notified = 1 WHERE id = ?", (manga_id,))
 
     if is_first_check:
         if chapter_num is not None:
@@ -1678,18 +1754,58 @@ def check_manga(manga_id):
         )
 
     if notify:
-        send_discord_notification(user_id, manga["name"], group_name, group["webhook_url"], manga["url"], chapter_num)
-        mark_group_notified(conn, user_id, group_name, chapter_num if chapter_num is not None else (group_last_chapter or 0))
-        conn.execute(
-            "INSERT INTO chapter_history (user_id, group_name, manga_name, url, chapter_num, detected_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, group_name, manga["name"], manga["url"], chapter_num, now),
-        )
-        conn.execute(
-            "UPDATE mangas SET last_hash = ?, last_checked = ?, last_changed = ?, last_chapter_seen = ? WHERE id = ?",
-            (new_hash, now, now, chapter_num, manga_id),
-        )
+        sent, send_error = send_discord_notification(user_id, manga["name"], group_name, group["webhook_url"], manga["url"], chapter_num)
+        if sent:
+            mark_group_notified(conn, user_id, group_name, chapter_num if chapter_num is not None else (group_last_chapter or 0))
+            conn.execute(
+                "INSERT INTO chapter_history (user_id, group_name, manga_name, url, chapter_num, detected_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (user_id, group_name, manga["name"], manga["url"], chapter_num, now),
+            )
+            conn.execute(
+                "UPDATE mangas SET last_hash = ?, last_checked = ?, last_changed = ?, last_chapter_seen = ? WHERE id = ?",
+                (new_hash, now, now, chapter_num, manga_id),
+            )
+        else:
+            # O capítulo foi detectado mas o aviso não chegou no Discord:
+            # NÃO marca o grupo como notificado (senão esse capítulo nunca
+            # mais é avisado) e conta como falha, pra tentar de novo em
+            # 30min pelo retry rápido — e, passado o limite, no ritmo
+            # normal, até o webhook voltar a aceitar.
+            failures = (manga["consecutive_failures"] or 0) + 1
+            chap_txt = f"{chapter_num:g}" if chapter_num is not None else "novo (sem número confirmado)"
+            diag = (
+                f"Capítulo {chap_txt} detectado, mas a notificação NÃO foi entregue: {send_error}. "
+                f"O grupo não foi marcado como notificado, então o app tenta avisar de novo "
+                f"na próxima checagem (retry em 30min enquanto as falhas não chegam a {FAILURE_THRESHOLD})."
+            )
+            if ok_msg:
+                diag += "\n" + ok_msg
+            conn.execute(
+                "UPDATE mangas SET last_hash = ?, last_checked = ?, last_chapter_seen = ?, "
+                "consecutive_failures = ?, last_error = ? WHERE id = ?",
+                (new_hash, now, chapter_num, failures, diag[:4000], manga_id),
+            )
     else:
+        if (
+            chapter_num is not None
+            and group_last_chapter is not None
+            and chapter_num <= group_last_chapter
+            and ok_msg
+        ):
+            # Explica no diagnóstico por que não notificou — sem isso, um
+            # "último notificado" travado num número alto demais (leitura
+            # antiga errada) parece falha da busca automática.
+            diag = ok_msg + (
+                f"\nNão notificou porque o último capítulo notificado do grupo é "
+                f"{group_last_chapter:g}, que já é maior ou igual ao detectado ({chapter_num:g}). "
+                f"Se o {chapter_num:g} é capítulo novo e o {group_last_chapter:g} está errado, "
+                f"ajuste o 'Último capítulo notificado' do grupo pra um número abaixo de {chapter_num:g}."
+            )
+            conn.execute(
+                "UPDATE mangas SET last_error = ? WHERE id = ?",
+                (diag[:4000], manga_id),
+            )
         conn.execute(
             "UPDATE mangas SET last_hash = ?, last_checked = ?, last_chapter_seen = ? WHERE id = ?",
             (new_hash, now, chapter_num, manga_id),
@@ -1705,6 +1821,18 @@ def check_all_due():
     now = datetime.now()
     for m in mangas:
         last_checked = datetime.fromisoformat(m["last_checked"]) if m["last_checked"] else None
+        hours_passed = (now - last_checked).total_seconds() / 3600 if last_checked else None
+        # A última checagem falhou (erro ou nenhum capítulo achado) e ainda
+        # não chegou no limite de falhas: tenta de novo em 30min, em vez
+        # de esperar o intervalo inteiro ou o dia seguinte. É o que evita
+        # um capítulo lançado hoje só ser avisado horas depois porque a
+        # primeira checagem depois do lançamento falhou.
+        failures = m["consecutive_failures"] or 0
+        retry_due = (
+            0 < failures < FAILURE_THRESHOLD
+            and hours_passed is not None
+            and hours_passed >= FAILURE_RETRY_HOURS
+        )
 
         if m["check_time"]:
             # Modo horário fixo: checa uma vez por dia, no horário configurado (ex: 17:00).
@@ -1714,7 +1842,7 @@ def check_all_due():
                 continue
             scheduled_today = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
             due = now >= scheduled_today and (last_checked is None or last_checked < scheduled_today)
-            if due:
+            if due or retry_due:
                 check_manga(m["id"])
         else:
             # Modo intervalo: checa a cada X horas desde a última checagem.
@@ -1722,8 +1850,7 @@ def check_all_due():
             if last_checked is None:
                 check_manga(m["id"])
                 continue
-            hours_passed = (now - last_checked).total_seconds() / 3600
-            if hours_passed >= interval_hours:
+            if hours_passed >= interval_hours or retry_due:
                 check_manga(m["id"])
 
 
