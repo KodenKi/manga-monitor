@@ -321,12 +321,22 @@ blocked") sem nem ter captcha pra resolver — nesse caso não é o app
 que falha, é o site bloqueando o servidor do monitor; o jeito é tentar
 de novo mais tarde. Quando a tela é a de verificação ("Um momento...
 Executando verificação de segurança"), o app espera ela liberar por
-até 30s e, se o primeiro navegador ficar preso nela, tenta o outro
-navegador antes de desistir — antes ele esperava só ~10s, desistia
-ainda na tela de verificação e o diagnóstico virava "nenhum número
-encontrado" com a prévia da tela da Cloudflare. Se mesmo assim não
-liberar, o diagnóstico diz isso com todas as letras e a fonte tenta
-de novo em 30min.
+até 30s, recarrega a página uma vez se ela continuar presa (às vezes
+a Cloudflare já liberou e deixou o cookie, mas a tela não redireciona
+sozinha) e, se o primeiro navegador ficar preso nela, tenta o outro
+navegador com um **perfil persistente** guardado na pasta do banco
+(`/data/browser-profile-playwright`), pra reter o cookie de liberação
+da Cloudflare entre checagens e rebuilds em vez de começar do zero
+toda vez. Antes ele esperava só ~10s, desistia ainda na tela de
+verificação e o diagnóstico virava "nenhum número encontrado" com a
+prévia da tela da Cloudflare. Se mesmo assim não liberar, o
+diagnóstico diz isso com todas as letras e a fonte tenta de novo em
+30min. Se a Cloudflare estiver bloqueando o IP do servidor de vez
+(como já fez em outros ambientes, com "Sorry, you have been
+blocked"), nenhuma espera resolve: o jeito é deixar tentando (às
+vezes ela relaxa), desativar essa fonte, ou sair por outro IP
+(proxy/VPN/conexão de casa). As outras fontes da mesma obra seguem
+cobrindo a notificação enquanto isso.
 
 **MangaFire ("Ch. 255"):** esse site escreve o capítulo como "Ch. 255
 Official - Vol 26 - ..." e o link não traz o número na URL (só um

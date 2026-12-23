@@ -1158,25 +1158,52 @@ def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=Non
     return "\n".join(parts)
 
 
-def _render_with_browser(sync_playwright_factory, url, selector, pattern):
+def _render_with_browser(sync_playwright_factory, url, selector, pattern, profile_dir=None):
     """Abre o navegador, navega, espera telas de verificação liberarem,
     tenta abrir a aba de capítulos / rolar a página se a lista estiver
-    escondida, e devolve (html_final, lista_de_dados_json_vistos)."""
+    escondida, e devolve (html_final, lista_de_dados_json_vistos).
+
+    Com profile_dir, usa um perfil persistente do navegador naquela
+    pasta: cookies ficam guardados entre checagens, incluindo o cookie
+    de liberação da Cloudflare (cf_clearance). Sem isso, cada checagem
+    começa do zero e precisa passar pela verificação de novo — e sites
+    como o Sakura Mangás podem nunca liberar um navegador que sempre
+    aparece como visitante novo. Se o perfil falhar ao abrir (pasta
+    travada/corrompida), cai de volta pro navegador comum, sem quebrar
+    a checagem."""
     json_sources = []
+    launch_args = [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-blink-features=AutomationControlled",
+    ]
     with sync_playwright_factory() as p:
-        browser = p.chromium.launch(
-            args=[
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-blink-features=AutomationControlled",
-            ]
-        )
-        try:
+        browser = None
+        context = None
+        page = None
+        if profile_dir:
+            try:
+                os.makedirs(profile_dir, exist_ok=True)
+                context = p.chromium.launch_persistent_context(
+                    profile_dir,
+                    args=launch_args,
+                    user_agent=HEADERS["User-Agent"],
+                    viewport={"width": 1366, "height": 900},
+                    locale="pt-BR",
+                )
+                page = context.pages[0] if context.pages else context.new_page()
+            except Exception as e:
+                print(f"[browser] perfil persistente falhou ({e}); usando navegador comum.")
+                context = None
+                page = None
+        if page is None:
+            browser = p.chromium.launch(args=launch_args)
             page = browser.new_page(
                 user_agent=HEADERS["User-Agent"],
                 viewport={"width": 1366, "height": 900},
                 locale="pt-BR",
             )
+        try:
             # Esconde os sinais mais óbvios de que é um navegador automatizado.
             page.add_init_script(
                 """
@@ -1320,8 +1347,14 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             # número encontrado" com a prévia da tela da Cloudflare.
             # Agora espera a verificação liberar por até 30s, relendo a
             # página a cada 3s e saindo na hora que ela libera — site que
-            # libera rápido (ou nem tem verificação) não paga nada.
+            # libera rápido (ou nem tem verificação) não paga nada. Se
+            # depois de ~15s ela continuar presa, recarrega a página uma
+            # vez: às vezes a Cloudflare já liberou e deixou o cookie,
+            # mas a tela de verificação não redireciona sozinha; o
+            # reload com o cookie entra direto no conteúdo.
             _challenge_deadline = time.monotonic() + 30
+            _challenge_polls = 0
+            _challenge_reloaded = False
             while _looks_like_challenge_page(html) and time.monotonic() < _challenge_deadline:
                 page.wait_for_timeout(3000)
                 try:
@@ -1329,6 +1362,14 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                 except Exception:
                     pass
                 html = _safe_page_content(page)
+                _challenge_polls += 1
+                if _challenge_polls >= 5 and not _challenge_reloaded and _looks_like_challenge_page(html):
+                    _challenge_reloaded = True
+                    try:
+                        page.reload(wait_until="domcontentloaded", timeout=30000)
+                    except Exception:
+                        pass
+                    html = _safe_page_content(page)
 
             # A lista pode demorar pra renderizar por JavaScript: o Sakura
             # Mangás, por exemplo, mostra a tela de carregamento por
@@ -1425,7 +1466,10 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
                 except Exception as e:
                     _debug_local.info = f"(não consegui montar o diagnóstico: {e})"
         finally:
-            browser.close()
+            try:
+                (context or browser).close()
+            except Exception:
+                pass
     return html, json_sources, sweep_max
 
 
@@ -1458,7 +1502,18 @@ def fetch_text_js(url, selector, pattern=None):
         if result is None or _looks_like_challenge_page(result[0]):
             try:
                 from playwright.sync_api import sync_playwright
-                fallback = _render_with_browser(sync_playwright, url, selector, pattern)
+                # Perfil persistente na pasta do banco (volume /data):
+                # guarda o cookie de liberação da Cloudflare entre
+                # checagens e entre rebuilds, em vez de começar do zero
+                # toda vez. Só neste caminho de fallback — site normal
+                # continua com o navegador comum, sem perfil.
+                profile_dir = os.path.join(
+                    os.path.dirname(SQLITE_PATH) or "/data",
+                    "browser-profile-playwright",
+                )
+                fallback = _render_with_browser(
+                    sync_playwright, url, selector, pattern, profile_dir=profile_dir
+                )
             except Exception as e:
                 if result is None:
                     raise
