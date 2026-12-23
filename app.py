@@ -77,7 +77,7 @@ app.secret_key = _load_secret_key()
 # atualização); BUILD_ID é calculado sozinho a partir dos arquivos do app e
 # muda sempre que qualquer arquivo mudar, mesmo que a data não tenha sido
 # alterada.
-APP_VERSION = "2026.12.09"
+APP_VERSION = "2026.12.23"
 
 
 def _compute_build_id():
