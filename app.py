@@ -1312,20 +1312,23 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             html = _safe_page_content(page)
 
             # Alguns serviços de proteção (tipo Cloudflare) mostram uma tela
-            # de "verificação de segurança" por alguns segundos antes de
-            # liberar o conteúdo real. Se detectar essa tela, espera um
-            # pouco (até 10s no total, em 2 tentativas) e tenta pegar o
-            # conteúdo de novo, em vez de desistir na hora. Esperar mais que
-            # isso só segura o navegador (e a fila de checagens) à toa.
-            attempts = 0
-            while _looks_like_challenge_page(html) and attempts < 2:
-                page.wait_for_timeout(5000)
+            # de "verificação de segurança" ("Um momento...") antes de
+            # liberar o conteúdo real. No Sakura Mangás essa verificação
+            # pode levar bem mais que os ~10s que o app esperava antes
+            # (2 tentativas de 5s): ele desistia ainda na tela de
+            # verificação, lia só ela e o diagnóstico virava "nenhum
+            # número encontrado" com a prévia da tela da Cloudflare.
+            # Agora espera a verificação liberar por até 30s, relendo a
+            # página a cada 3s e saindo na hora que ela libera — site que
+            # libera rápido (ou nem tem verificação) não paga nada.
+            _challenge_deadline = time.monotonic() + 30
+            while _looks_like_challenge_page(html) and time.monotonic() < _challenge_deadline:
+                page.wait_for_timeout(3000)
                 try:
-                    page.wait_for_load_state("networkidle", timeout=4000)
+                    page.wait_for_load_state("domcontentloaded", timeout=3000)
                 except Exception:
                     pass
                 html = _safe_page_content(page)
-                attempts += 1
 
             # A lista pode demorar pra renderizar por JavaScript: o Sakura
             # Mangás, por exemplo, mostra a tela de carregamento por
@@ -1335,9 +1338,12 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern):
             # podia ler a página antes dela existir. Então espera a
             # lista aparecer (até 20s, checando 1x/s, e sai na hora que
             # ela aparece — site rápido não paga nada por isso) antes
-            # de tentar qualquer clique. Só depois, se ela continuar
-            # sumida, tenta (1) abrir a aba "Capítulos" e (2) rolar.
-            if not _looks_like_challenge_page(html) and not _visible_now():
+            # de tentar qualquer clique. Essa espera vale mesmo se a
+            # página ainda estiver na verificação: ela pode liberar no
+            # meio da espera e a lista aparecer logo depois. Só depois,
+            # se ela continuar sumida, tenta (1) abrir a aba "Capítulos"
+            # e (2) rolar.
+            if not _visible_now():
                 _wait_deadline = time.monotonic() + 20
                 while not _visible_now() and time.monotonic() < _wait_deadline:
                     page.wait_for_timeout(1000)
@@ -1432,6 +1438,11 @@ def fetch_text_js(url, selector, pattern=None):
     anti-detecção) primeiro; se ele não estiver instalado OU falhar por
     qualquer motivo (ex: navegador dele não foi baixado no build), cai de
     volta pro Playwright normal automaticamente, sem quebrar a checagem.
+    O mesmo vale se o primeiro navegador ficar preso na tela de
+    verificação de segurança (Cloudflare): a verificação varia conforme
+    o navegador/ambiente, então tenta o outro antes de desistir — antes,
+    um resultado preso na verificação era aceito como definitivo e a
+    checagem falhava sem nem tentar o segundo navegador.
 
     Só um navegador roda por vez em todo o app (veja _BROWSER_LOCK) —
     outras checagens que precisarem de navegador esperam a vez, em vez de
@@ -1444,13 +1455,33 @@ def fetch_text_js(url, selector, pattern=None):
         except Exception as e:
             print(f"[fetch_text_js] patchright indisponível ou falhou ({e}); usando playwright normal.")
 
-        if result is None:
-            from playwright.sync_api import sync_playwright
-            result = _render_with_browser(sync_playwright, url, selector, pattern)
+        if result is None or _looks_like_challenge_page(result[0]):
+            try:
+                from playwright.sync_api import sync_playwright
+                fallback = _render_with_browser(sync_playwright, url, selector, pattern)
+            except Exception as e:
+                if result is None:
+                    raise
+                print(f"[fetch_text_js] playwright normal também falhou ({e}); seguindo com o resultado anterior.")
+            else:
+                if result is None or not _looks_like_challenge_page(fallback[0]):
+                    result = fallback
 
     html, json_sources, sweep_max = result
     soup = BeautifulSoup(html, "html.parser")
     text = _extract_from_soup(soup, selector, pattern, json_sources, url)
+    # Página presa na verificação de segurança e nenhum capítulo achado:
+    # diz isso com todas as letras no diagnóstico, em vez de só mostrar a
+    # prévia da tela da Cloudflare ("Um momento...") pra pessoa adivinhar.
+    if _looks_like_challenge_page(html) and extract_chapter_number(text, pattern or DEFAULT_CHAPTER_REGEX) is None:
+        base = getattr(_debug_local, "candidates_info", None)
+        note = (
+            "A página ficou na verificação de segurança (Cloudflare) e não "
+            "liberou o conteúdo nesta checagem, mesmo esperando e tentando "
+            "o outro navegador. A fonte tenta de novo em 30min; se repetir "
+            "sempre, o site pode estar bloqueando o servidor do monitor."
+        )
+        _debug_local.candidates_info = "\n".join(([base] if base else []) + [note])
     # Se a navegação estourou o tempo mas seguiu com HTML parcial, registra
     # isso no diagnóstico (antes da varredura, pra ela não perder a nota).
     # O mesmo vale pra página que ficou navegando/redirecionando e não

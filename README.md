@@ -319,7 +319,14 @@ sumida). E a Cloudflare do site varia conforme o ambiente: num acesso
 ela passou sozinha, noutro bloqueou tudo ("Sorry, you have been
 blocked") sem nem ter captcha pra resolver — nesse caso não é o app
 que falha, é o site bloqueando o servidor do monitor; o jeito é tentar
-de novo mais tarde.
+de novo mais tarde. Quando a tela é a de verificação ("Um momento...
+Executando verificação de segurança"), o app espera ela liberar por
+até 30s e, se o primeiro navegador ficar preso nela, tenta o outro
+navegador antes de desistir — antes ele esperava só ~10s, desistia
+ainda na tela de verificação e o diagnóstico virava "nenhum número
+encontrado" com a prévia da tela da Cloudflare. Se mesmo assim não
+liberar, o diagnóstico diz isso com todas as letras e a fonte tenta
+de novo em 30min.
 
 **MangaFire ("Ch. 255"):** esse site escreve o capítulo como "Ch. 255
 Official - Vol 26 - ..." e o link não traz o número na URL (só um
