@@ -323,11 +323,17 @@ de novo mais tarde. Quando a tela é a de verificação ("Um momento...
 Executando verificação de segurança"), o app espera ela liberar por
 até 30s, recarrega a página uma vez se ela continuar presa (às vezes
 a Cloudflare já liberou e deixou o cookie, mas a tela não redireciona
-sozinha) e, se o primeiro navegador ficar preso nela, tenta o outro
-navegador com um **perfil persistente** guardado na pasta do banco
-(`/data/browser-profile-playwright`), pra reter o cookie de liberação
+sozinha) e, se o primeiro navegador ficar preso nela, tenta de novo
+com **perfil persistente** guardado na pasta do banco
+(`/data/browser-profile-patchright` e depois
+`/data/browser-profile-playwright`), pra reter o cookie de liberação
 da Cloudflare entre checagens e rebuilds em vez de começar do zero
-toda vez. Antes ele esperava só ~10s, desistia ainda na tela de
+toda vez, e com o User-Agent padrão do navegador instalado (o UA
+fixo do app anuncia um Chrome antigo, e essa divergência é sinal de
+automação pra Cloudflare). Esse caminho só é acionado quando a página
+fica presa na verificação — na prática, hoje só o Sakura cai nele;
+site normal continua renderizando uma vez só, sem perfil. Antes ele
+esperava só ~10s, desistia ainda na tela de
 verificação e o diagnóstico virava "nenhum número encontrado" com a
 prévia da tela da Cloudflare. Se mesmo assim não liberar, o
 diagnóstico diz isso com todas as letras e a fonte tenta de novo em

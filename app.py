@@ -77,7 +77,7 @@ app.secret_key = _load_secret_key()
 # atualização); BUILD_ID é calculado sozinho a partir dos arquivos do app e
 # muda sempre que qualquer arquivo mudar, mesmo que a data não tenha sido
 # alterada.
-APP_VERSION = "2026.12.23"
+APP_VERSION = "2026.12.24"
 
 
 def _compute_build_id():
@@ -1158,7 +1158,7 @@ def _build_browser_diagnostic(html, json_responses, tab_clicked, extra_lines=Non
     return "\n".join(parts)
 
 
-def _render_with_browser(sync_playwright_factory, url, selector, pattern, profile_dir=None):
+def _render_with_browser(sync_playwright_factory, url, selector, pattern, profile_dir=None, use_default_ua=False):
     """Abre o navegador, navega, espera telas de verificação liberarem,
     tenta abrir a aba de capítulos / rolar a página se a lista estiver
     escondida, e devolve (html_final, lista_de_dados_json_vistos).
@@ -1170,13 +1170,22 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern, profil
     como o Sakura Mangás podem nunca liberar um navegador que sempre
     aparece como visitante novo. Se o perfil falhar ao abrir (pasta
     travada/corrompida), cai de volta pro navegador comum, sem quebrar
-    a checagem."""
+    a checagem.
+
+    Com use_default_ua, não força o User-Agent fixo do app: ele anuncia
+    um Chrome antigo, e a divergência entre o UA anunciado e o navegador
+    real é um sinal clássico de automação pra Cloudflare. No caminho de
+    fallback da verificação, o UA padrão do navegador instalado é mais
+    consistente. O caminho normal dos outros sites não muda."""
     json_sources = []
     launch_args = [
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-blink-features=AutomationControlled",
     ]
+    page_kwargs = {"viewport": {"width": 1366, "height": 900}, "locale": "pt-BR"}
+    if not use_default_ua:
+        page_kwargs["user_agent"] = HEADERS["User-Agent"]
     with sync_playwright_factory() as p:
         browser = None
         context = None
@@ -1185,11 +1194,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern, profil
             try:
                 os.makedirs(profile_dir, exist_ok=True)
                 context = p.chromium.launch_persistent_context(
-                    profile_dir,
-                    args=launch_args,
-                    user_agent=HEADERS["User-Agent"],
-                    viewport={"width": 1366, "height": 900},
-                    locale="pt-BR",
+                    profile_dir, args=launch_args, **page_kwargs
                 )
                 page = context.pages[0] if context.pages else context.new_page()
             except Exception as e:
@@ -1198,11 +1203,7 @@ def _render_with_browser(sync_playwright_factory, url, selector, pattern, profil
                 page = None
         if page is None:
             browser = p.chromium.launch(args=launch_args)
-            page = browser.new_page(
-                user_agent=HEADERS["User-Agent"],
-                viewport={"width": 1366, "height": 900},
-                locale="pt-BR",
-            )
+            page = browser.new_page(**page_kwargs)
         try:
             # Esconde os sinais mais óbvios de que é um navegador automatizado.
             page.add_init_script(
@@ -1493,34 +1494,50 @@ def fetch_text_js(url, selector, pattern=None):
     abrir tudo em paralelo e estourar a memória do servidor."""
     with _BROWSER_LOCK:
         result = None
+        patchright_sync = None
         try:
             from patchright.sync_api import sync_playwright as patchright_sync
             result = _render_with_browser(patchright_sync, url, selector, pattern)
         except Exception as e:
             print(f"[fetch_text_js] patchright indisponível ou falhou ({e}); usando playwright normal.")
+            patchright_sync = None
 
         if result is None or _looks_like_challenge_page(result[0]):
-            try:
-                from playwright.sync_api import sync_playwright
-                # Perfil persistente na pasta do banco (volume /data):
-                # guarda o cookie de liberação da Cloudflare entre
-                # checagens e entre rebuilds, em vez de começar do zero
-                # toda vez. Só neste caminho de fallback — site normal
-                # continua com o navegador comum, sem perfil.
-                profile_dir = os.path.join(
-                    os.path.dirname(SQLITE_PATH) or "/data",
-                    "browser-profile-playwright",
-                )
-                fallback = _render_with_browser(
-                    sync_playwright, url, selector, pattern, profile_dir=profile_dir
-                )
-            except Exception as e:
-                if result is None:
-                    raise
-                print(f"[fetch_text_js] playwright normal também falhou ({e}); seguindo com o resultado anterior.")
-            else:
-                if result is None or not _looks_like_challenge_page(fallback[0]):
-                    result = fallback
+            # Fallback com perfil persistente na pasta do banco (volume
+            # /data): guarda o cookie de liberação da Cloudflare entre
+            # checagens e entre rebuilds, em vez de começar do zero toda
+            # vez, e com o User-Agent padrão do navegador (o UA fixo do
+            # app anuncia um Chrome antigo e diverge do navegador real).
+            # A primeira tentativa de fallback é o próprio patchright
+            # (anti-detecção) com perfil — a combinação mais forte — e só
+            # depois o Playwright normal com perfil. Só neste caminho:
+            # site normal continua com o navegador comum, sem perfil,
+            # renderizando uma vez só. Na prática, hoje só o Sakura
+            # Mangás cai aqui.
+            attempts = []
+            if patchright_sync is not None:
+                attempts.append(("patchright", patchright_sync, "browser-profile-patchright"))
+            attempts.append(("playwright", None, "browser-profile-playwright"))
+            for name, factory, profile_name in attempts:
+                if result is not None and not _looks_like_challenge_page(result[0]):
+                    break
+                try:
+                    if factory is None:
+                        from playwright.sync_api import sync_playwright as factory
+                    profile_dir = os.path.join(
+                        os.path.dirname(SQLITE_PATH) or "/data", profile_name
+                    )
+                    fallback = _render_with_browser(
+                        factory, url, selector, pattern,
+                        profile_dir=profile_dir, use_default_ua=True,
+                    )
+                except Exception as e:
+                    if result is None and name == attempts[-1][0]:
+                        raise
+                    print(f"[fetch_text_js] fallback {name} falhou ({e}); seguindo com o resultado anterior.")
+                else:
+                    if result is None or not _looks_like_challenge_page(fallback[0]):
+                        result = fallback
 
     html, json_sources, sweep_max = result
     soup = BeautifulSoup(html, "html.parser")
